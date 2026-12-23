@@ -32,6 +32,8 @@ flowchart LR
         act["Auth0 action<br/>Gerrit login check"]
     end
 
+    anon["Any client<br/>public reads"]
+
     subgraph hooks["External providers: webhooks"]
         ghw["GitHub"]
         glw["GitLab"]
@@ -74,6 +76,7 @@ flowchart LR
 
     ss -. "HTTPS; user's access token; one OpenFGA relation per route" .-> gw
     act -. "HTTPS; machine access token; member of a team" .-> gw
+    anon -. "HTTPS; no login; public fields of a CLA Group" .-> gw
     ghw -. "HMAC signature; no login" .-> gw
     glw -. "secret token; no login" .-> gw
     dsw -. "HMAC signature; no login" .-> gw
@@ -106,6 +109,7 @@ flowchart LR
 |---|---|---|---|---|---|
 | Self Serve UI backend | Inbound | Every screen: contributor signing, Company Lens, Project Lens, My CLAs | HTTPS through the gateway | The user's access token for the gateway audience. Heimdall checks one OpenFGA relation on the object in the path, then passes a gateway JWT with the principal | Planned |
 | Auth0 action (Gerrit login check) | Inbound | Is this user covered for this CLA Group | HTTPS through the gateway | Machine access token (client credentials, private-key JWT). Its principal is a `member` of `team:cla_authorization_readers` | Planned |
+| Any client | Inbound | Read a CLA Group's public fields and the text of its CLA documents | HTTPS through the gateway | No login needed. Read only, public fields only | Planned |
 | GitHub | Inbound | Webhooks of the EasyCLA GitHub App: pull requests, comments, merge queue, installations | HTTPS through the gateway, public rule | HMAC-SHA256 signature with the App's webhook secret, checked by the service | Planned |
 | GitLab | Inbound | Merge request webhooks | HTTPS through the gateway, public rule | The hook's secret token, checked by the service | Planned |
 | DocuSign | Inbound | Envelope status callbacks | HTTPS through the gateway, public rule | HMAC-SHA256 signature. The service then reads the envelope from DocuSign and trusts only that answer | Planned |
@@ -146,7 +150,7 @@ Each of the three object types has its own root path, named after the type. Rout
 | `/cla/me/...` | A signed-in user. No object |
 | `GET /cla/templates`, `POST /cla/templates/preview` | A signed-in user. The catalogue of standard CLA texts belongs to no object |
 | `POST /cclas/{uid}/manager_requests`, `POST /cclas/{uid}/approval_requests` | A signed-in user. The caller asks the CLA Managers of that CCLA for something |
-| `POST /cla/webhooks/github`, `/gitlab`, `/docusign` | None. Public rule |
+| `POST /cla/webhooks/github`, `/gitlab`, `/docusign` | None. The service verifies each call |
 
 Every guard checks one relation on one object. A route that needs two conditions has two checks at the gateway. The service makes no allow-or-deny decision about an object.
 
@@ -159,9 +163,9 @@ Collections are not served by the service. The CLA Groups, CCLAs and signatures 
 
 ### Public routes
 
-The service has three public routes, all for machines. Nothing a browser opens is a route of the service: links in pull requests and e-mails, the page GitHub shows after the App is installed, and every OAuth redirect end in Self Serve.
+Five routes need no login. Two only read: a CLA Group's public fields and the text of its CLA documents. They return nothing else and change nothing. The other three are the webhooks, all for machines, and the rest of this section is about them. Nothing a browser opens is a route of the service: links in pull requests and e-mails, the page GitHub shows after the App is installed, and every OAuth redirect end in Self Serve.
 
-For a public route the Heimdall rule runs `anonymous_authenticator` and `allow_all`. No user is authenticated and no gateway JWT is created, so the service has no principal on these routes and never reads one. Every path of the service is listed explicitly in its RuleSet, so no route depends on the gateway's default rule. The request body limit is set per route, because a GitHub event can be large.
+For a webhook the Heimdall rule runs `anonymous_authenticator` and `allow_all`. No user is authenticated and no gateway JWT is created, so the service has no principal on these routes and never reads one. Every path of the service is listed explicitly in its RuleSet, so no route depends on the gateway's default rule. The request body limit is set per route, because a GitHub event can be large. The two public reads use the same rule as other public reads on the platform: a token is accepted when it is sent, and none is required.
 
 | | GitHub | GitLab | DocuSign |
 |---|---|---|---|
@@ -173,7 +177,7 @@ For a public route the Heimdall rule runs `anonymous_authenticator` and `allow_a
 
 Secrets never fall back to a default or to a value in configuration. Signature checks cannot be switched off in a deployed environment, and there is no test mode that accepts unsigned calls.
 
-What each public route could be misused for:
+What each webhook could be misused for:
 
 | Route | State it changes | Concurrent or repeated calls |
 |---|---|---|
