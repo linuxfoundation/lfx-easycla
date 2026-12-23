@@ -69,6 +69,7 @@ flowchart LR
         gh["GitHub API"]
         gl["GitLab API"]
         ds["DocuSign API"]
+        dr["DocRaptor API"]
     end
 
     idp["Auth0"]
@@ -96,6 +97,7 @@ flowchart LR
     svc -. "REST; installation token of the GitHub App; login code exchange with the client secret" .-> gh
     svc -. "REST; OAuth token of the connected group; login code exchange with the application secret" .-> gl
     svc -. "REST; JWT grant with an RSA key" .-> ds
+    svc -. "HTTPS; API key" .-> dr
 
     imp -. "read only; cross-account IAM role" .-> old
     imp -. "NATS request; v1 project id to v2 uid" .-> map
@@ -115,7 +117,7 @@ flowchart LR
 | DocuSign | Inbound | Envelope status callbacks | HTTPS through the gateway, public rule | HMAC-SHA256 signature. The service then reads the envelope from DocuSign and trusts only that answer | Planned |
 | Postgres | Owned | All data of the service | SQL, schema `easycla` on the platform's shared instance | The service's own database user; password from the secret store | Planned |
 | S3 bucket | Owned | Signed PDFs and CLA document PDFs | S3 API | IAM role of the service's Kubernetes service account. Private bucket, no public or presigned links | Planned |
-| fga-sync and OpenFGA | Outbound | Publish the relations of the service's three object types | NATS `lfx.fga-sync.update_access`, `lfx.fga-sync.delete_access` | NATS in the cluster, as the platform does today | Planned |
+| fga-sync and OpenFGA | Outbound | Publish the relations of the service's three object types, and one reference on `b2b_org` | NATS `lfx.fga-sync.update_access`, `lfx.fga-sync.delete_access`. The reference on `b2b_org` needs an operation that does not exist yet | NATS in the cluster, as the platform does today | Planned |
 | Indexer and query service | Outbound | Publish `cla_group`, `ccla` and `cla_signature` records for lists and search | NATS `lfx.index.cla_group`, `lfx.index.ccla`, `lfx.index.cla_signature` | NATS in the cluster | Planned |
 | E-mail service | Outbound | All e-mail | NATS request `lfx.email-service.send_email` | NATS in the cluster. Templates are in this repository | Planned |
 | Auth service | Outbound | Resolve an e-mail address to an LF username; read the GitHub and GitLab accounts linked to an LF account | NATS request `lfx.auth-service.email_to_username`, `lfx.auth-service.user_identity.list` | NATS in the cluster. Narrow lookups for one user | Planned |
@@ -128,10 +130,13 @@ flowchart LR
 | GitLab | Outbound | Commit statuses and comments on merge requests, webhooks of connected projects | REST | OAuth token of the connected GitLab group, stored encrypted | Planned |
 | GitLab | Outbound | Learn which GitLab account is signing; connect a group | REST | One-time login code, exchanged with the application secret | Planned |
 | DocuSign | Outbound | Create envelopes, read their status, download signed PDFs | REST | JWT grant: integration key and RSA private key of the EasyCLA DocuSign account | Planned |
+| DocRaptor | Outbound | Turn the text of a CLA into a PDF, when the documents of a CLA Group are created or changed and for a preview | HTTPS REST | API key of the EasyCLA DocRaptor account. Only the CLA text and the project's details are sent, nothing about signers | Planned |
 | Today's EasyCLA (DynamoDB, S3) | Outbound | Source of the import | AWS API | Read-only IAM role in the EasyCLA account, assumed by the import job | Planned, until the switch |
 | v1 mapping lookup | Outbound | Map a Salesforce project id to a v2 project uid during the import | NATS request `lfx.lookup_v1_mapping` | NATS in the cluster | Planned, until the switch |
 
 The service calls no v1 service. Organizations are the platform's `b2b_org`. The service does not create or change organizations.
+
+A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. About 360 companies with a signed CCLA are in this group today.
 
 ## Inbound
 
@@ -249,6 +254,7 @@ The service adds no user-facing component. It never forwards the gateway JWT to 
 | GitLab application secret | Code exchange at login and when a group is connected | Long-lived | Cloud secret store |
 | GitLab group OAuth tokens | Calls for one connected group | Access token two hours, refreshed by a job | In Postgres, encrypted by the service with a key from the cloud secret store |
 | DocuSign RSA key | JWT grant, access token one hour | Long-lived key | Cloud secret store |
+| DocRaptor API key | PDF of a CLA text | Long-lived | Cloud secret store |
 | Read-only role in the EasyCLA account | Import | Short-lived tokens | No stored secret. Removed after the switch |
 
 Every call to a provider or a platform service is made with the service's own authority, never with a user's token. A user's identity is passed to another service only as data, for example the recipient of an e-mail.
@@ -332,7 +338,12 @@ Every relation is derived from a row in Postgres and published through the outbo
 | A signed ICLA | `cla_group` and `signer` on `cla_signature` |
 | An acknowledgement | `ccla` and `signer` on `cla_signature` |
 
-The `ccla` tuple on `b2b_org` is the only tuple the service writes on a type it does not own. It is what lets a CLA Manager open the Company Lens of their company. It is added and removed as a single tuple, never as the full state of the `b2b_org` object, which the member service owns.
+The `ccla` tuple on `b2b_org` is the only tuple the service needs on a type it does not own. It is what lets a CLA Manager open the Company Lens of their company. It is one reference, added when a CCLA is signed and removed when the CCLA is removed. It is never the full state of the `b2b_org` object, which the member service owns. A CCLA without a `b2b_org` has no such tuple.
+
+fga-sync cannot write this tuple today: `update_access` replaces the full state of an object, and `member_put` and `member_remove` take a user, not an object. So the tuple depends on two changes that do not exist yet:
+
+- fga-sync gets an operation that adds or removes one reference on an object. The service uses it for the `ccla` relation on `b2b_org` and for nothing else.
+- The member service leaves the `ccla` relation out of its own full sync of a `b2b_org`, so that its messages do not remove these tuples.
 
 ### Indexed records
 
@@ -356,23 +367,25 @@ sequenceDiagram
     participant F as fga-sync
     participant I as Indexer
 
-    API->>PG: One transaction: the change, an activity entry, an access outbox row, an index outbox row
+    API->>PG: One transaction: the change, an activity entry, an outbox row naming the object
     API-->>API: Answer the caller
-    W->>PG: Read unsent outbox rows, oldest first per object
+    W->>PG: Take one object that has unsent rows, and lock it
+    W->>PG: Read the object's current relations and record
     W->>N: Publish the access message
     N->>F: Deliver
     F->>F: Replace the object's tuples with the published state
     W->>N: Publish the index message
     N->>I: Deliver
-    W->>PG: Mark the rows sent
+    W->>PG: Mark the rows it found as sent, release the object
 ```
 
 - **What is sent.** An access message carries the full set of relations of one object of the service's own types, not a difference. An index message carries the full record. Removing an object sends a delete for both.
-- **Order.** Rows of one object are sent in the order they were written. Because each message is the full state, the last one sent is the current state.
-- **Duplicates.** Delivery is at least once. Sending the same full state twice has no effect.
-- **Retries.** A row stays unsent until NATS accepts the message. The worker retries with a growing delay.
+- **Outbox rows.** An outbox row names an object, not a state. The worker locks the object, reads its committed state from Postgres and publishes that. One object is held by one worker at a time. The reconcile job does not publish: it writes outbox rows like any other change.
+- **Order.** So each message carries the newest state at the moment it is sent, and the messages of one object leave one after another. No writer, the reconcile job included, can send an older state after a newer one. A change that commits while a message is being sent has its own row, which stays unsent and is published next.
+- **Duplicates and redelivery.** Delivery is at least once, and the same full state applied twice has no effect. fga-sync reads all access messages from one stream, in one order, with one message in flight. A message it retries is therefore applied before any later one, and a retry cannot bring back a removed permission. The indexer retries a failed message for a few seconds without holding back later ones, so an older record can land after a newer one. Then a list can show old data until that object is published again. It cannot show a record to someone who lost access, because the query service checks the relation in OpenFGA for every record it returns.
+- **Retries.** A row stays unsent until NATS has stored the message. The worker retries with a growing delay.
 - **Failure.** A row that keeps failing raises an alert and does not block the rows of other objects.
-- **Repair.** A scheduled reconcile job computes the relations and the index record of every object from Postgres and publishes them again. It also sends deletes for objects recorded as removed. OpenFGA and the search index can be rebuilt from Postgres at any time.
+- **Repair.** fga-sync and the indexer drop a message after their last retry. So a scheduled reconcile run writes an outbox row for every object that changed in the last two days, and its current state is published once more. A full run covers every object, and sends a delete for every published object that has no row any more. It is started by hand, after an import or to rebuild OpenFGA or the search index from Postgres. It is sent at a limited rate, because fga-sync applies one message at a time for the whole platform.
 - **Delay.** A new or removed permission takes effect when fga-sync has applied the message, shortly after the change. The answer to the caller does not wait for it.
 
 ### From a webhook to the check on a pull request
@@ -415,22 +428,28 @@ sequenceDiagram
     participant PG as Postgres
     participant DS as DocuSign
     participant J as Refresh job
+    participant S as S3 bucket
 
     SS->>API: POST /cla/me/signing_requests
-    API->>PG: Find an open request for the same person, CLA Group and document version
-    API->>DS: Create an envelope only when there is none
-    API->>PG: Store the signing request with the envelope id
+    API->>PG: Insert the signing request, or take the open one (unique key)
+    API->>DS: Only when the request has no envelope: create one that carries the request's uid
+    API->>PG: Store the envelope id
     API-->>SS: The signing link
     DS->>API: POST /cla/webhooks/docusign (through the gateway)
     API->>DS: Read the envelope status
-    API->>PG: Lock the signing request. If completed, create the signature or the CCLA once
-    API->>DS: Download the signed PDF, store it in S3
+    API->>PG: Lock the signing request. If completed, create the signature or the CCLA once, with its PDF marked pending
     J->>DS: For every open request: read the envelope status
     J->>PG: Apply it the same way
+    J->>DS: For every pending PDF: download it
+    J->>S: Store the PDF
+    J->>PG: Mark the PDF stored
 ```
 
 - **The webhook is only a trigger.** The state comes from DocuSign's answer to the service's own call.
+- **One envelope.** The signing request is written before DocuSign is called. A unique key allows one open request per person, CLA Group and document version, so two calls at the same time get the same row. Only the call that holds the request creates its envelope. The other one waits and gets the same signing link.
+- **A lost envelope id.** Every envelope carries the uid of its signing request. If the service stops after DocuSign created the envelope and before the id is stored, the next call or the refresh job finds the envelope at DocuSign by that uid and stores the id. No second envelope is created.
 - **One result.** The signing request row is locked while a result is applied, and one request creates at most one signature or CCLA. The webhook and the refresh job can run at the same time without creating two.
+- **The signed PDF.** The transaction that creates the signature or the CCLA marks its PDF as pending. The refresh job downloads each pending PDF from DocuSign and stores it, and tries again until the file is in the bucket, also when the request was completed long ago. A signature is valid from the moment it is created. Until its PDF is stored, the download route answers that the document is not ready yet.
 - **Forward only.** An envelope moves from sent to completed, declined or voided. A request that is completed is never changed by a later status.
 - **Limits.** Each caller can start a limited number of signing requests in a period. An open envelope is used again, and none is created for someone who has signed, so a caller cannot create envelopes without end.
 - **A new CCLA.** The person who started the request becomes the first CLA Manager, in the same transaction that creates the CCLA. Until then the request gives no permission.
@@ -459,6 +478,7 @@ sequenceDiagram
 
 - **One direction.** Data moves from DynamoDB to Postgres. Nothing is written back, and nothing is written to both.
 - **Safe to run again.** A row keeps the id it has today. A row without an id gets one computed from its natural key. A second run writes the same rows with the same ids.
+- **Rows removed in today's system.** The last import, the one the switch depends on, loads into emptied tables. So a row that was removed in DynamoDB after an earlier run is not carried over, and neither is the test data the new service wrote before the switch. The record of published objects is kept. After the last import the reconcile job sends a delete for every published object that has no row any more, so OpenFGA and the search index match Postgres. A PDF in the bucket that no row refers to is removed.
 - **One writer at a time.** Until the switch, the import job is the only writer of imported data in Postgres, so an import can never overwrite a newer value. The last import runs after every writer of today's system is stopped, so it cannot miss a change. After the switch the import job cannot run: it checks a marker that the switch sets.
 - **Legacy ids.** A Salesforce project id is used only to find the v2 project uid. It is kept in a `legacy_` column for the import and never appears in the API.
 - **Permissions and search.** The types are in the platform's model before the first import. After an import, the reconcile job publishes the relations and index records of the imported rows.
@@ -498,7 +518,7 @@ After the switch the new service catches up on what happened during the window. 
 | Signing requests | Postgres | Personal data | Not imported. Starts empty |
 | Activity log: who changed what | Postgres | Personal data | Written in the same transaction as the change |
 | Stored webhook events | Postgres | Commit authors' names and e-mail addresses | Removed after a retention period |
-| Outbox rows and the record of removed objects | Postgres | No | |
+| Outbox rows and the record of published objects | Postgres | No | The record lists every object the service has published and not deleted again |
 | Signed PDFs and CLA document PDFs | S3, private bucket | Personal data, signatures | Read only through the service. The only copy of a signed document outside DocuSign |
 
 Why the service keeps contributor records: the check on a pull request must decide, with no user present, whether a commit author is covered. The author is known only by a GitHub or GitLab account id or by an e-mail address. So the service keeps, for each person who signed or started to sign, the proven accounts and the e-mail addresses. It is not a user profile. Names and other profile data come from the auth service when they are shown.
@@ -537,7 +557,7 @@ Why the service keeps contributor records: the check on a pull request must deci
 | Gateway authorization (Heimdall and OpenFGA) | Yes | Every route that acts on an object |
 | Query service | Yes | All collections, My CLAs included. The service has no list routes for its three types |
 | E-mail service | Yes | All e-mail. No direct sending |
-| Object storage standard | Yes | Private bucket, no presigned links, files served through the service |
+| Object storage standard | Yes | One private bucket, no presigned links, no CDN. Files are served through the service, after the gateway's check. There is no upload route: the files come from DocuSign and DocRaptor |
 | Auth service lookups | Yes | Usernames and linked accounts. No local copy of profiles |
 | LFX secrets management | Yes | Every secret |
 | v1 services | No | None is called. Legacy ids are used only by the import |
