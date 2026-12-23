@@ -14,7 +14,7 @@ Taken from the migrations of Crowdfunding and Mentorship.
 
 - One schema, `easycla`, on the platform's shared Postgres instance. Numbered SQL migrations in `backend/db/migrations`. An applied migration is never edited.
 - `UUID` primary keys. Today's ids are kept. A row without an id of its own gets a `uuid5` of its natural key, so a second import run produces the same id.
-- `created_on` and `updated_on` on every table, with the `set_updated_on` trigger.
+- `created_on` and `updated_on` on every table, with the `set_updated_on` trigger. One difference from the two rewrites: the import switches the trigger off for its own transactions (`SET LOCAL easycla.keep_updated_on = 'on'`), so a second run keeps the modification time of the source instead of the time of the import.
 - `TIMESTAMPTZ` for every time, `TEXT` for free text, `VARCHAR(20)` with a named `CHECK` for a fixed set of values, `JSONB` only for a structure that is stored and returned as a whole.
 - A v1 id is never a key. Where the import needs one to map a row, it is in a column that starts with `legacy_`. In `activity_events` it is in the `legacy` JSON.
 - The migration was run on Postgres 18, up and down, and its checks were tested: valid rows are accepted and wrong ones are refused.
@@ -83,7 +83,8 @@ The PR check comes first. It decides whether every author of a pull request is c
 | Is the company sanctioned? | `signing_entities.is_sanctioned` through the CCLA |
 | The caller's own record (`/cla/me`) | `users` by `username` |
 | The CCLAs of a company | `cclas` through `signing_entities.b2b_org_uid` |
-| The activity of a CLA Group or a CCLA | `activity_events` by `cla_group_id` or `signing_entity_id`, newest first |
+| The activity of a CLA Group | `activity_events` by `cla_group_id`, newest first (`idx_activity_events_group`) |
+| The activity of a CCLA | `activity_events` by `signing_entity_id` and `cla_group_id` together, never by the signing entity alone: its CCLAs in other CLA Groups are not the caller's (`idx_activity_events_entity`) |
 
 Lists that go to the query service (01) are not served from these tables. The service publishes the rows.
 
@@ -115,7 +116,7 @@ A relational schema could demand more than DynamoDB did. These counts decide whi
 
 ## Field mapping
 
-All 246 attributes of the twelve imported tables: 169 are imported, 77 are not. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
+All 246 attributes of the twelve imported tables: 170 are imported, 76 are not. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
 
 ### `signatures`
 
@@ -127,7 +128,7 @@ All 246 attributes of the twelve imported tables: 169 are imported, 77 are not. 
 | `signature_type` | `signatures`: `kind` | `ccla` rows go to `cclas`; `cla` without a company is `icla`; `cla` with a company and `ecla` are `acknowledgement` |
 | `signature_reference_id` | `cclas`: `signing_entity_id`; `signatures`: `user_id` | the company id of a CCLA row, the user id of the other rows |
 | `signature_project_id` | `cclas`: `cla_group_id`; `signatures`: `cla_group_id` | a row whose CLA Group does not exist is reported |
-| `signature_user_ccla_company_id` | `signatures`: `ccla_id` | resolved to the signed CCLA of that signing entity for the CLA Group: the approved one, the newest when there are two; no CCLA: reported |
+| `signature_user_ccla_company_id` | `signatures`: `ccla_id` | resolved to the current CCLA of that signing entity for the CLA Group: the signed and approved one, the newest when there are two (open point 6); no signed CCLA: reported |
 | `signature_approved` | `cclas`: `approved`; `signatures`: `approved` |  |
 | `signature_document_major_version` | `cclas`: `document_major_version`; `signatures`: `document_major_version` |  |
 | `signature_document_minor_version` | `cclas`: `document_minor_version`; `signatures`: `document_minor_version` |  |
@@ -314,7 +315,7 @@ Not imported:
 
 ### `repositories`
 
-4,044 rows, 17 attributes: 15 imported, 2 not.
+4,044 rows, 17 attributes: 16 imported, 1 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
@@ -326,7 +327,8 @@ Not imported:
 | `repository_full_path` | `repositories`: `full_path` |  |
 | `repository_url` | `repositories`: `url` |  |
 | `repository_project_id` | `repositories`: `cla_group_id` |  |
-| `project_sfid` | `repositories`: `legacy_project_sfid`, `project_uid` | the v2 project uid is looked up |
+| `project_sfid` | `repositories`: `legacy_project_sfid`, `project_uid` | the owning project; the v2 project uid is looked up |
+| `repository_sfdc_id` | `repositories`: `legacy_project_sfid` | the parent foundation in rows written by the `/v4` API; used only when `project_sfid` is missing, as today's code does |
 | `enabled` | `repositories`: `enabled` |  |
 | `is_remote_deleted` | `repositories`: `is_remote_deleted` | missing means false |
 | `was_cla_enforced` | `repositories`: `was_cla_enforced` | missing means false |
@@ -338,7 +340,6 @@ Not imported:
 
 | Attribute | Why |
 |---|---|
-| `repository_sfdc_id` | The project id a second time |
 | `version` | `v1` / `v2` marker of the old API generations |
 
 ### `github-orgs`
@@ -430,7 +431,7 @@ Not imported:
 | Attribute | Target | Rule |
 |---|---|---|
 | `approval_id` | `approval_list_entries`: `id` | kept as it is |
-| `signature_id` | `approval_list_entries`: `ccla_id` | an entry whose CCLA is not imported is reported |
+| `signature_id` | `approval_list_entries`: `ccla_id` | an entry whose CCLA is not imported is reported; where a signing entity has two approved CCLAs for a CLA Group, an active entry goes to the current one (open point 6) |
 | `approval_criteria` | `approval_list_entries`: `criteria` | `email`, `domain` to `email_domain`, `githubUsername` to `github_username`, `githubOrg` to `github_org`, `gitlabUsername` to `gitlab_username`, `gitlabOrg` to `gitlab_org` |
 | `approval_name` | `approval_list_entries`: `value` | trimmed |
 | `active` | `approval_list_entries`: `active` |  |
@@ -555,7 +556,7 @@ Not imported:
 | 3 | Is an imported GitHub or GitLab account proven? | No: `proven_on` stays empty, and a signature binds the account only after a login with it, as plan M5 says | Architects, EasyCLA team |
 | 4 | 591 LF usernames are on more than one user row | The import merges them into the oldest row and repoints their signatures. A later migration makes the username unique, as Mentorship did for `lfid` | EasyCLA team |
 | 5 | 1,453 approval list entries are there more than once | The import keeps the oldest active row of each and reports the others | EasyCLA team |
-| 6 | 10 pairs of signing entity and CLA Group have two approved CCLAs | Import both. The employee acknowledgements go to the newest. Report the pairs | Product owner, EasyCLA team |
+| 6 | 10 pairs of signing entity and CLA Group have two approved CCLAs | Import both rows. The newest approved one is the current CCLA of the pair: its acknowledgements and the active approval list entries of both rows go to it, so an approval and its acknowledgement are never on different CCLAs. The older row keeps its id and its removed entries. Report the pairs | Product owner, EasyCLA team |
 | 7 | The unsigned requests of today (03, open point 3) | Not imported. `signing_requests` starts empty | Product owner, EasyCLA team |
 | 8 | `project_live`, `was_cla_enforced`, `is_remote_deleted`, the Gerrit group ids | Imported as they are. Whether the new service still needs each one is checked when its routes are built | EasyCLA team |
 | 9 | `ccla_manager_requests.requester_username` | The source value is an LF username by its shape. The import verifies it against the auth service and reports the rest | EasyCLA team |

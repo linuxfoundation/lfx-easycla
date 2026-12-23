@@ -17,10 +17,14 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto" SCHEMA public;
 
 -- ============================================
 -- Trigger: set updated_on on every UPDATE
+-- The import keeps the source's time: SET LOCAL easycla.keep_updated_on = 'on'.
 -- ============================================
 CREATE OR REPLACE FUNCTION set_updated_on()
   RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('easycla.keep_updated_on', true) = 'on' THEN
+    RETURN NEW;
+  END IF;
   NEW.updated_on = NOW();
   RETURN NEW;
 END;
@@ -498,9 +502,9 @@ CREATE INDEX IF NOT EXISTS idx_signatures_ccla              ON signatures(ccla_i
 CREATE INDEX IF NOT EXISTS idx_signatures_envelope          ON signatures(docusign_envelope_id) WHERE docusign_envelope_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_signing_requests_user        ON signing_requests(user_id, cla_group_id) WHERE status = 'open';
 
--- Activity: read per CLA Group and per signing entity, newest first
+-- Activity: read per CLA Group, and per signing entity within a CLA Group, newest first
 CREATE INDEX IF NOT EXISTS idx_activity_events_group        ON activity_events(cla_group_id, occurred_on DESC) WHERE cla_group_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_activity_events_entity       ON activity_events(signing_entity_id, occurred_on DESC) WHERE signing_entity_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_activity_events_entity       ON activity_events(signing_entity_id, cla_group_id, occurred_on DESC) WHERE signing_entity_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_activity_events_type         ON activity_events(event_type, occurred_on DESC);
 
 COMMIT;
