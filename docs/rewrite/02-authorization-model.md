@@ -9,7 +9,7 @@ Related: [01-route-list.md](./01-route-list.md) (which route checks which relati
 ## Principles
 
 1. **The gateway decides.** The service makes no permission decision. Every guarded route names one object and checks one relation on it.
-2. **Postgres is the source of truth.** Every relation below is derived from a row. The service publishes it through its outbox, and a reconcile job can publish everything again. OpenFGA never holds a fact that Postgres does not.
+2. **Postgres is the source of truth.** Every relation below is derived from a row. The service publishes each change through its outbox, removals included, so OpenFGA follows Postgres after a short delay. A reconcile job publishes the current state again and removes what is left over.
 3. **Three new types, no more.** A type exists only where single objects need their own permissions. Everything else belongs to one of the three and is checked on it.
 4. **Project roles are the platform's.** EasyCLA reads the project's Manage and View roles. The only role EasyCLA adds on the project side is the CLA Maintainer.
 5. **A contributor needs no role.** Contributors act for themselves through `/cla/me` routes. The identity comes from the token, never from the request.
