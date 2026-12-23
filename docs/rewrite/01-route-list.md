@@ -126,7 +126,7 @@ The service publishes these records to the search index. It offers no list route
 
 | Today | Why |
 |---|---|
-| Create or change a company (`POST /v4/user/{userID}/company` and others) | A company is the platform's `b2b_org` |
+| Create or change a company (`POST /v4/user/{userID}/company` and others) | Not a route of its own. A company is the platform's `b2b_org`. One that is not on the platform yet is found or created through the member service when a CCLA is started for it (`POST /cla/me/signing_requests`), as today |
 | Create or change a user (`POST`, `PUT /v3/users`) | The contributor record is created on the first call to `/cla/me` |
 | A company's admins (`GET /v4/company/{companySFID}/admin`) | A role on the company, held in `b2b_org` |
 | Delete a CLA Group, add a Gerrit instance (with `GET /v4/gerrit/repos`) | Support actions, as in M4 |
