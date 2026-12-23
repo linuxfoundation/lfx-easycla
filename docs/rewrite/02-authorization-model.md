@@ -121,7 +121,7 @@ These routes have no object to check. The service enforces the rule itself, and 
 
 - **`/cla/me` routes.** Any signed-in user, acting only for themself.
 - **Webhooks from GitHub, GitLab and DocuSign.** Public. The service verifies each call.
-- **Links from a pull request, a merge request or Gerrit.** Public. They only redirect to the signing page.
+- **Links from a pull request, a merge request or Gerrit.** They open the signing page in Self Serve and are not routes of the service.
 
 ## Open questions
 
