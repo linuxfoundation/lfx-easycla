@@ -11,7 +11,8 @@ The routes of the new service, and the routes of today's API that each one repla
 ## How to read it
 
 - **Paths of objects** are not under a service prefix. Each of the three object types has its own root path on the LFX API gateway, named after the type as on the other LFX services: `/cla_groups`, `/cclas` and `/cla_signatures`.
-- **Paths under `/cla`** are only for routes that act on no object: webhooks, links, callbacks, the Gerrit login check, the template catalogue and the caller's own routes.
+- **Paths under `/cla`** are only for routes that act on no object: webhooks, the Gerrit login check, the template catalogue and the caller's own routes.
+- **Nothing a browser opens is a route of the service.** Links, the page after the GitHub App is installed and every GitHub or GitLab login redirect end in Self Serve.
 - **Ids** are v2 ids (`uid`). Salesforce ids are not accepted.
 - **One route per action**, on the object it acts on.
 - **Lists come from the query service**, which shows a caller only the records they may see. The service offers single objects and the short lists that live inside one object.
@@ -30,15 +31,9 @@ The routes of the new service, and the routes of today's API that each one repla
 | `POST /cla/webhooks/github` | `POST /v2/github/activity`, `POST /v4/github/activity` | public | Verify GitHub's signature. Store the event, answer, then work |
 | `POST /cla/webhooks/gitlab` | `POST /v4/gitlab/activity` | public | Verify the hook's secret |
 | `POST /cla/webhooks/docusign` | The five `POST /v4/signed/...` callbacks | public | Confirm the envelope with DocuSign before changing a signature |
-| `GET /cla/sign/github/{installation_id}/{repository_id}/{change_request}` | `GET /v2/repository-provider/{provider}/sign/...` | public | Redirect to the signing page in Self Serve, nothing else |
-| `GET /cla/sign/gitlab/{group_id}/{repository_id}/{merge_request}` | `GET /v4/repository-provider/gitlab/sign/...` | public | As above |
-| `GET /cla/sign/gerrit/{gerrit_uid}/{type}` | `GET /v2/gerrit/{gerrit_id}/{contract_type}/agreementUrl.html` | public | As above. `type` is `individual` or `corporate`, as in today's two links |
-| `GET /cla/sign/return/{signing_request_uid}` | `GET /v2/return-url/{signature_id}` | public | Redirect back to the pull request. Show nothing about the signature |
-| `GET /cla/callbacks/github/installation` | `GET /v2/github/installation` | public | The page GitHub opens after the App is installed |
-| `GET /cla/callbacks/gitlab` | `GET /v4/gitlab/oauth/callback` | public | Finish connecting a GitLab group. Accept only a state the service issued |
 | `GET /cla/authorizations/{cla_group_uid}/{username}` | `GET /v4/cla/authorization` | `member` on `team:cla_authorization_readers` | Machine route for the Gerrit login check |
 
-Health probes are not routed through the gateway.
+The three webhooks are the only public routes of the service that change anything. Health probes are not routed through the gateway.
 
 ## The caller's own routes
 
@@ -47,7 +42,7 @@ All are **signed in**, with no object to check. The service takes the identity f
 | Route | Replaces | What it does |
 |---|---|---|
 | `GET /cla/me` | `GET /v2/user/{user_id}`, `GET /v4/user-from-token`, `POST` and `PUT /v3/users` | The caller's own contributor record: linked GitHub and GitLab accounts, e-mail addresses |
-| `POST /cla/me/identities/{provider}` | `GET /v2/user-from-session`, `GET /v4/gitlab/user/oauth/callback` | Takes the one-time code of a GitHub or GitLab login. The service exchanges it itself and never accepts an account id |
+| `POST /cla/me/identities/{provider}` | `GET /v2/user-from-session`, `GET /v4/gitlab/user/oauth/callback` | Takes the one-time code of a GitHub or GitLab login. Self Serve receives the redirect and checks the state it issued. The service exchanges the code itself and never accepts an account id |
 | `GET /cla/me/status/{cla_group_uid}` | `GET /v2/user/{user_id}/active-signature`, `GET /v2/user/{user_id}/project/{project_id}/last-signature`, `POST /v2/check-prepare-employee-signature`, `GET /v3/company/{companyID}/cla-group/{claGroupID}/org-lens`, `GET .../is-cla-manager-designee` | What the caller still needs for this CLA Group: an ICLA, an approval by the company, an acknowledgement |
 | `POST /cla/me/signing_requests`, `GET /cla/me/signing_requests/{uid}` | `POST /v4/request-individual-signature`, `POST /v4/self-serve/prepare-sign`, `POST /v2/request-employee-signature`, `POST /v1/user/gerrit`, `POST /v4/self-serve/request-corporate-signature`, the two `.../cla-manager-designee` routes, `POST /v4/user/{userID}/invite-company-admin` | Starts an ICLA, an acknowledgement, or a CCLA for a company (sign it, or send it to a signatory). Uses the open envelope again, and creates none for someone who has signed. The signature or the CCLA exists only when signing is confirmed. An acknowledgement needs no DocuSign and is recorded at once |
 
@@ -69,7 +64,7 @@ The check is on `cla_group:{uid}`.
 | `GET /cla_groups/{uid}/repositories` | `GET /v4/project/{projectSFID}/github/organizations`, `.../github/repositories`, `.../gitlab/organizations`, `.../gitlab/repositories`, `GET .../gerrits` | `auditor` | GitHub organizations, GitLab groups and Gerrit instances with their repositories |
 | `POST /cla_groups/{uid}/github_organizations`; `PUT`, `DELETE .../{organization}` | `POST`, `PUT .../config`, `DELETE /v4/project/{projectSFID}/github/organizations...` | `maintainer` | Check that the project named in the request is in this group |
 | `PUT`, `DELETE /cla_groups/{uid}/github_repositories/{repository_id}` | `POST`, `DELETE /v4/project/{projectSFID}/github/repositories...` | `maintainer` | Enforce one repository, or stop |
-| `POST /cla_groups/{uid}/gitlab_groups`; `PUT`, `DELETE .../{group_id}`; `PUT /cla_groups/{uid}/gitlab_repositories` | The `/v4/project/{projectSFID}/gitlab/...` routes | `maintainer` | As for GitHub |
+| `POST /cla_groups/{uid}/gitlab_groups`; `PUT`, `DELETE .../{group_id}`; `PUT /cla_groups/{uid}/gitlab_repositories` | The `/v4/project/{projectSFID}/gitlab/...` routes, `GET /v4/gitlab/oauth/callback` | `maintainer` | As for GitHub. The `POST` takes the one-time code of the GitLab login that Self Serve received, and the service exchanges it itself |
 | `DELETE /cla_groups/{uid}/gerrit_instances/{gerrit_uid}` | `DELETE .../gerrits/{gerritID}` | `maintainer` | |
 | `GET /cla_groups/{uid}/activity` | `GET /v4/events/project/{projectSFID}`, `GET /v4/events/foundation/{foundationSFID}` | `auditor` | |
 | `GET /cla_groups/{uid}/exports/{name}` | The four `/v4/signatures/project/{claGroupID}/...` CSV and PDF routes, the two events CSV routes | `auditor`, and LF staff | See open point 3 |
@@ -117,6 +112,16 @@ The service publishes these records to the search index. It offers no list route
 | A company's CCLAs; the CCLAs of a CLA Group | `GET .../active-cla-list`, `GET /v4/company/{companySFID}/project/{projectSFID}/cla`, `GET /v4/signatures/project/{claGroupID}` | `ccla` | `auditor` |
 | Companies | `GET /v3/organization/search`, `GET /v3/company/signing-entity-name`, `GET /v4/company/lookup`, `GET /v4/company/name/{companyName}`, `GET /v3` and `/v4/company/external/{companySFID}`, `GET /v4/company/{companyID}` | `b2b_org` | Not EasyCLA's record |
 
+## Pages in Self Serve, not routes of the service
+
+| Today | After M5 |
+|---|---|
+| The link on a pull request or merge request (`GET /v2/repository-provider/{provider}/sign/...`, `GET /v4/repository-provider/gitlab/sign/...`) | The check links to the signing page in Self Serve. The old API host redirects the links of open pull requests |
+| The Gerrit agreement link (`GET /v2/gerrit/{gerrit_id}/{contract_type}/agreementUrl.html`) | The old API host redirects it to the signing page in Self Serve |
+| The return from DocuSign (`GET /v2/return-url/{signature_id}`) | DocuSign returns the browser to a Self Serve page. It reads the signing request (`GET /cla/me/signing_requests/{uid}`) and sends the contributor back to the pull request |
+| The page after the GitHub App is installed (`GET /v2/github/installation`) | A Self Serve page |
+| The redirect of a GitHub or GitLab login | Self Serve receives it, checks the state it issued, and passes the one-time code to the service |
+
 ## Not rebuilt
 
 | Today | Why |
@@ -132,7 +137,7 @@ The service publishes these records to the search index. It offers no list route
 
 | # | Point | Proposal |
 |---|---|---|
-| 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The webhooks, links and callbacks are public, not guarded by a team. Keep them under `/cla`; the architects decide |
+| 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The three webhooks are public, not guarded by a team. Keep them under `/cla`; the architects decide |
 | 2 | Today's Console shows a company's CLA Managers by name to a contributor who picks that company | Do not show them. `POST /cclas/{uid}/approval_requests` e-mails them. Product owner |
 | 3 | Exports | LF staff only until the product owner decides for CLA Maintainers |
 | 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object |
