@@ -91,7 +91,7 @@ flowchart LR
     svc -. "NATS request; send e-mail" .-> mail
     svc -. "NATS request; usernames and linked accounts" .-> authsvc
     svc -. "NATS request; project name and parent" .-> projsvc
-    svc -. "NATS request; name of one b2b_org" .-> membersvc
+    svc -. "NATS request for the name of one b2b_org; HTTPS through the gateway with a machine token to find or create one" .-> membersvc
     svc -. "HTTP; own machine access token" .-> sss
     svc -. "token endpoint; private-key JWT" .-> idp
     svc -. "REST; installation token of the GitHub App; login code exchange with the client secret" .-> gh
@@ -123,8 +123,9 @@ flowchart LR
 | Auth service | Outbound | Resolve an e-mail address to an LF username; read the GitHub and GitLab accounts linked to an LF account | NATS request `lfx.auth-service.email_to_username`, `lfx.auth-service.user_identity.list` | NATS in the cluster. Narrow lookups for one user | Planned |
 | Project service | Outbound | Name and parent of one project, to validate the projects of a CLA Group | NATS request `lfx.projects-api.get_name`, `lfx.projects-api.get_parent_uid` | NATS in the cluster. Narrow lookups for one project | Planned |
 | Member service | Outbound | Name of one `b2b_org`, to confirm the company a CCLA is signed for | NATS request, one `b2b_org` by uid | NATS in the cluster. The lookup does not exist yet | Planned |
+| Member service | Outbound | Find or create the `b2b_org` of a company that is not on the platform yet, when a signed-in user starts a CCLA for it | HTTPS through the gateway, `POST /b2b_orgs/find-or-create` | Machine access token of the service (client credentials, private-key JWT). Its principal is a `member` of the team that guards the route | Planned. The route exists, and today's EasyCLA calls it |
 | Sanctions Screening Service | Outbound | Sanctions status of a company before it can sign | HTTP in the cluster | Access token from Auth0 for the screening service's audience, with the service's own machine client | Planned |
-| Auth0 | Outbound | Token for the Sanctions Screening Service | OAuth2 token endpoint | Client credentials with private-key JWT | Planned |
+| Auth0 | Outbound | Tokens for the Sanctions Screening Service and for the gateway | OAuth2 token endpoint | Client credentials with private-key JWT | Planned |
 | GitHub | Outbound | Commit statuses and comments on pull requests, commit authors, merge queue | REST | Installation access token of the EasyCLA GitHub App, limited to the App's permissions and to the repositories of that installation | Planned |
 | GitHub | Outbound | Learn which GitHub account is signing | REST | One-time login code, exchanged with the client secret. The user token is used once and discarded | Planned |
 | GitLab | Outbound | Commit statuses and comments on merge requests, webhooks of connected projects | REST | OAuth token of the connected GitLab group, stored encrypted | Planned |
@@ -134,7 +135,7 @@ flowchart LR
 | Today's EasyCLA (DynamoDB, S3) | Outbound | Source of the import | AWS API | Read-only IAM role in the EasyCLA account, assumed by the import job | Planned, until the switch |
 | v1 mapping lookup | Outbound | Map a Salesforce project id to a v2 project uid during the import | NATS request `lfx.lookup_v1_mapping` | NATS in the cluster | Planned, until the switch |
 
-The service calls no v1 service. Organizations are the platform's `b2b_org`. The service does not create or change organizations.
+The service calls no v1 service. Organizations are the platform's `b2b_org`. The service keeps no organization records and never changes one. When a signed-in user starts a CCLA for a company that is not on the platform yet, the service asks the member service to find or create the `b2b_org`, as today's EasyCLA does. The call is made with the service's own machine identity and is limited per caller.
 
 A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. About 360 companies with a signed CCLA are in this group today.
 
@@ -248,7 +249,7 @@ The service adds no user-facing component. It never forwards the gateway JWT to 
 |---|---|---|---|
 | Database user | Postgres | Long-lived | Cloud secret store, rotated by LFX secrets management |
 | IAM role of the service account | S3 bucket | Short-lived tokens from the cluster | No stored secret |
-| Machine client (private-key JWT) | Token for the Sanctions Screening Service | Access token about one hour | Key in the cloud secret store; two keys can be valid, so rotation has no downtime |
+| Machine client (private-key JWT) | Tokens for the Sanctions Screening Service and for the member service's find-or-create route | Access token about one hour | Key in the cloud secret store; two keys can be valid, so rotation has no downtime |
 | GitHub App private key | Installation access tokens (one hour each) | Long-lived key | Cloud secret store. GitHub allows two keys at a time |
 | GitHub login client secret | Code exchange at login | Long-lived | Cloud secret store. GitHub allows two secrets at a time |
 | GitLab application secret | Code exchange at login and when a group is connected | Long-lived | Cloud secret store |
