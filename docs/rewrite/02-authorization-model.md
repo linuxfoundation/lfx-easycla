@@ -12,7 +12,7 @@ Related: [01-route-list.md](./01-route-list.md) (which route checks which relati
 2. **Postgres is the source of truth.** Every relation below is derived from a row. The service publishes each change through its outbox, removals included, so OpenFGA follows Postgres after a short delay. A reconcile job publishes the current state again and removes what is left over.
 3. **Three new types, no more.** A type exists only where single objects need their own permissions. Everything else belongs to one of the three and is checked on it.
 4. **Project roles are the platform's.** EasyCLA reads the project's Manage and View roles. The only role EasyCLA adds on the project side is the CLA Maintainer.
-5. **A contributor needs no role.** Contributors act for themselves through `/cla/me` routes. The identity comes from the token, never from the request.
+5. **A contributor needs no role.** Contributors act for themselves through the caller's own routes under `/cla/me`. The identity comes from the token, never from the request. These routes hold only the caller's own profile and activity.
 
 ## The model
 
@@ -53,7 +53,7 @@ Three relations are added to the existing `b2b_org` type, following the architec
 | `cla_group` | A CLA Group | `writer` | People who manage any project of the group | Edit the group, its template and its projects |
 | | | `maintainer` | The group's CLA Maintainers, and its writers | Repositories, invalidate an ICLA, add and remove CLA Maintainers, notification switches |
 | | | `auditor` | People who can view any project of the group, and everyone above | Read the group's repositories, signatures and activity |
-| `ccla` | A company's signed corporate CLA for one CLA Group | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
+| `ccla` | One signed corporate CLA: of one signing entity of a company, for one CLA Group (see open question 9) | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
 | | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
 | `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers |
 | | | `writer` | ICLA: the group's maintainers. Acknowledgement: the CCLA's managers | Invalidate it |
@@ -75,8 +75,8 @@ Not in the model, on purpose:
 | Object | Created by |
 |---|---|
 | `cla_group` | A caller with `writer_guard` on the project named in the request |
-| `ccla` | The service, when DocuSign confirms the signature. Any signed-in user can start a CCLA for a company through `/cla/me/ccla-requests`, as today. The request gives no permission on anything |
-| `cla_signature` | The service, when a contributor signs an ICLA or acknowledges through `/cla/me/signatures` |
+| `ccla` | The service, when DocuSign confirms the signature. Any signed-in user can start a CCLA for a company with a signing request (`/cla/me/signing_requests`), as today. The request is not an object in the model and gives no permission on anything |
+| `cla_signature` | The service, when DocuSign confirms a contributor's ICLA, or when a contributor acknowledges. Both start with a signing request |
 
 ## Today's roles
 
@@ -100,6 +100,7 @@ Differences from today, for the product owner to sign off:
 - **The LF staff roles gain** ICLA invalidation where they hold Manage.
 - **A CLA Manager's scope** becomes one CLA Group. Today it is one company and one project.
 - **A company's CLA data** is read only by people with a relation to that CCLA.
+- **Signing entities.** A CLA Manager can read the CCLAs of the other signing entities of the same company. Today the list of CLA Managers is per signing entity (see open question 9).
 
 ## What the service publishes
 
@@ -134,6 +135,8 @@ These routes have no object to check. The service enforces the rule itself, and 
 | 6 | A company that is not a `b2b_org` yet | Its `ccla` works without the company link. Its managers cannot open the Company Lens | EasyCLA team |
 | 7 | Signature records in the search index hold names and e-mail addresses | Index them, readable by `auditor` only | Architects |
 | 8 | Type name `ccla` has no product prefix, unlike `cla_group` and `cla_signature` | Keep `ccla`, the architect's own name for it | Architects |
+| 9 | Signing entities. Today one Account can hold several company records, each with its own name, its own CCLA for the same CLA Group, its own CLA Managers and its own approval list (3,821 records for 3,354 Accounts in production). Is a `ccla` one signed agreement of one signing entity? Where does the signing entity name live once the company is only a `b2b_org`? May `cla_manager from b2b_org` read the CCLAs of the other signing entities of the Account? | Yes, one `ccla` per signing entity and CLA Group, each with its own managers and approval list. The name is EasyCLA's own data, kept with the CCLA ([04](./04-data-design.md), open point 1). Reading across signing entities: allow it, read-only, as one more difference for the product owner to sign off. The other way is to drop `cla_manager from b2b_org` from `auditor`, so that a CLA Manager sees only the CCLAs they manage | Product owner, architects |
+| 10 | The relation names `manager` and `maintainer` are names of positions. The platform prefers names that are not tied to a position | Keep them until the architects decide: `manager` is the name in the architect's direction of 2026-10-29 | Architects |
 
 ## Running the model
 
