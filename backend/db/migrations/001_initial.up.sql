@@ -224,7 +224,7 @@ CREATE TABLE IF NOT EXISTS user_identities (
   proven_on   TIMESTAMPTZ,
   created_on  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_on  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  UNIQUE (user_id, provider),
+  UNIQUE (user_id, provider, external_id),
   CONSTRAINT user_identities_provider_check CHECK (provider IN ('github', 'gitlab'))
 );
 
@@ -278,8 +278,9 @@ CREATE TABLE IF NOT EXISTS cclas (
   signed_on              TIMESTAMPTZ,
   signing_entity_name    TEXT,
   signatory_name         TEXT,
+  signer_name            TEXT,
   docusign_envelope_id   TEXT,
-  approved               BOOLEAN      NOT NULL DEFAULT true,
+  approved               BOOLEAN      NOT NULL,
   auto_create_ecla       BOOLEAN      NOT NULL DEFAULT false,
   embargo_acked          BOOLEAN,
   invalidated_on         TIMESTAMPTZ,
@@ -334,7 +335,7 @@ CREATE TABLE IF NOT EXISTS approval_list_entries (
   ccla_id    UUID         NOT NULL REFERENCES cclas(id) ON DELETE CASCADE,
   criteria   VARCHAR(20)  NOT NULL,   -- email | email_domain | github_username | github_org | gitlab_username | gitlab_org
   value      TEXT         NOT NULL,
-  active     BOOLEAN      NOT NULL DEFAULT true,
+  active     BOOLEAN      NOT NULL,
   added_on   TIMESTAMPTZ,
   removed_on TIMESTAMPTZ,
   note       TEXT,
@@ -361,7 +362,7 @@ CREATE TABLE IF NOT EXISTS signatures (
   signed_on                 TIMESTAMPTZ,
   signed_via                VARCHAR(20),                     -- github | gitlab | gerrit
   docusign_envelope_id      TEXT,
-  approved                  BOOLEAN      NOT NULL DEFAULT true,
+  approved                  BOOLEAN      NOT NULL,
   embargo_acked             BOOLEAN,
   signer_username           TEXT,
   signer_name               TEXT,

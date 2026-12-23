@@ -16,6 +16,7 @@ Taken from the migrations of Crowdfunding and Mentorship.
 - `UUID` primary keys. Today's ids are kept. A row without an id of its own gets a `uuid5` of its natural key, so a second import run produces the same id.
 - `created_on` and `updated_on` on every table, with the `set_updated_on` trigger. One difference from the two rewrites: the import switches the trigger off for its own transactions (`SET LOCAL easycla.keep_updated_on = 'on'`), so a second run keeps the modification time of the source instead of the time of the import.
 - `TIMESTAMPTZ` for every time, `TEXT` for free text, `VARCHAR(20)` with a named `CHECK` for a fixed set of values, `JSONB` only for a structure that is stored and returned as a whole.
+- A column that decides whether a row counts (`approved`, `active`) has no default: every writer states it.
 - A v1 id is never a key. Where the import needs one to map a row, it is in a column that starts with `legacy_`. In `activity_events` it is in the `legacy` JSON.
 - The migration was run on Postgres 18, up and down, and its checks were tested: valid rows are accepted and wrong ones are refused.
 
@@ -103,7 +104,7 @@ A relational schema could demand more than DynamoDB did. These counts decide whi
 | Rule a schema could set | Today's data | In `001` |
 |---|---|---|
 | One user row per LF username | 591 usernames are on more than one row (1,192 rows, up to 4) | Not unique yet. A plain index. See open point 4 |
-| One user row per GitHub account | 788 accounts are on more than one row (1,605 rows, up to 14) | Not unique. One account per user row and provider is enforced |
+| One user row per GitHub account | 788 accounts are on more than one row (1,605 rows, up to 14) | Not unique. A user can hold several accounts of one provider, each of them once |
 | One user per e-mail address | 5,537 addresses are on more than one row | Not unique, and it should not be: an address is a way to find a row, not an identity |
 | One row per repository of a provider | 69 repositories are in the table twice | Not unique. A plain index |
 | One signed CCLA per signing entity and CLA Group | 12 of 3,217 pairs have more than one signed row; 10 pairs have two approved ones | Not unique |
@@ -129,7 +130,7 @@ All 246 attributes of the twelve imported tables: 170 are imported, 76 are not. 
 | `signature_reference_id` | `cclas`: `signing_entity_id`; `signatures`: `user_id` | the company id of a CCLA row, the user id of the other rows |
 | `signature_project_id` | `cclas`: `cla_group_id`; `signatures`: `cla_group_id` | a row whose CLA Group does not exist is reported |
 | `signature_user_ccla_company_id` | `signatures`: `ccla_id` | resolved to the current CCLA of that signing entity for the CLA Group: the signed and approved one, the newest when there are two (open point 6); no signed CCLA: reported |
-| `signature_approved` | `cclas`: `approved`; `signatures`: `approved` |  |
+| `signature_approved` | `cclas`: `approved`; `signatures`: `approved` | a row without the attribute is not approved, as today, and is reported (4 signed rows) |
 | `signature_document_major_version` | `cclas`: `document_major_version`; `signatures`: `document_major_version` |  |
 | `signature_document_minor_version` | `cclas`: `document_minor_version`; `signatures`: `document_minor_version` |  |
 | `signature_envelope_id` | `cclas`: `docusign_envelope_id`; `signatures`: `docusign_envelope_id` |  |
@@ -141,13 +142,13 @@ All 246 attributes of the twelve imported tables: 170 are imported, 76 are not. 
 | `approx_date_created` | `cclas`: `created_on`, `created_on_is_approximate`; `signatures`: `created_on`, `created_on_is_approximate` | used when `date_created` is missing, with the flag set |
 | `date_modified` | `cclas`: `updated_on`; `signatures`: `updated_on` |  |
 | `signature_acl` | `ccla_managers`: `username` | CCLA rows: one row per LF username, read from a string set or a list. Other rows: not imported, it repeats the signer |
-| `signatory_name` | `cclas`: `signatory_name` |  |
+| `signatory_name` | `cclas`: `signatory_name` | the signatory named when the CCLA was requested |
 | `signing_entity_name` | `cclas`: `signing_entity_name` | the name as it was signed |
 | `auto_create_ecla` | `cclas`: `auto_create_ecla` |  |
-| `user_lf_username` | `signatures`: `signer_username` |  |
-| `user_docusign_name` | `signatures`: `signer_name` | preferred over `user_name` |
-| `user_name` | `signatures`: `signer_name` | when `user_docusign_name` is missing |
-| `user_email` | `signatures`: `signer_email` | in lower case |
+| `user_lf_username` | `signatures`: `signer_username` | never filled on a CCLA row |
+| `user_docusign_name` | `cclas`: `signer_name`; `signatures`: `signer_name` | the person who signed in DocuSign. `signatures`: preferred over `user_name`. `cclas`: filled on 993 signed rows, on 46 of them it is not the `signatory_name` |
+| `user_name` | `signatures`: `signer_name` | when `user_docusign_name` is missing; never filled on a CCLA row |
+| `user_email` | `signatures`: `signer_email` | in lower case; never filled on a CCLA row |
 | `user_github_id` | `signatures`: `signer_github_id` |  |
 | `user_github_username` | `signatures`: `signer_github_username` | a value that is a UUID is reported and left out |
 | `user_gitlab_username` | `signatures`: `signer_gitlab_username` |  |
@@ -554,7 +555,7 @@ Not imported:
 | 1 | `signing_entities` as a table | Keep it: it carries the signing entity name, the `b2b_org` link and the sanctions gate, and it keeps today's company ids that signatures, approval lists and PDFs refer to. The other way is to put the three on `cclas` | Architects, EasyCLA team |
 | 2 | Where the OAuth token of a GitLab group is stored | Not in a plain column. Encrypted with a key the platform manages, or one secret per group in the platform's secret store | Architects |
 | 3 | Is an imported GitHub or GitLab account proven? | No: `proven_on` stays empty, and a signature binds the account only after a login with it, as plan M5 says | Architects, EasyCLA team |
-| 4 | 591 LF usernames are on more than one user row | The import merges them into the oldest row and repoints their signatures. A later migration makes the username unique, as Mentorship did for `lfid` | EasyCLA team |
+| 4 | 591 LF usernames are on more than one user row | The import merges them into the oldest row, repoints their signatures and keeps every GitHub and GitLab account of the merged rows (4 of the usernames have two GitHub accounts). A later migration makes the username unique, as Mentorship did for `lfid` | EasyCLA team |
 | 5 | 1,453 approval list entries are there more than once | The import keeps the oldest active row of each and reports the others | EasyCLA team |
 | 6 | 10 pairs of signing entity and CLA Group have two approved CCLAs | Import both rows. The newest approved one is the current CCLA of the pair: its acknowledgements and the active approval list entries of both rows go to it, so an approval and its acknowledgement are never on different CCLAs. The older row keeps its id and its removed entries. Report the pairs | Product owner, EasyCLA team |
 | 7 | The unsigned requests of today (03, open point 3) | Not imported. `signing_requests` starts empty | Product owner, EasyCLA team |
