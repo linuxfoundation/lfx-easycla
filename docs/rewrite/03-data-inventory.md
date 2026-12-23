@@ -12,7 +12,7 @@ Today's EasyCLA data as it is in production: every DynamoDB table with its row c
 
 - **Measured.** A read-only scan of all `cla-prod-*` tables on 2026-12-23. It kept statistics only: how often an attribute is present, its DynamoDB types and the shape of its values. No row left the scan.
 - **Read from the code.** "Named in code" says whether the attribute name appears as a string in today's backends, outside tests and generated code: `cla-backend-go` (the `/v3` and `/v4` API) and `cla-backend-legacy` (`/v1` and `/v2`). It is a text search, so a name can be listed although nothing reads it any more.
-- Counts move every day. The import and its verification count again.
+- Counts move every day. The attribute statistics and the cross-table counts ("What a signature row is", "Who the signer is", "Rows that point nowhere") come from two scans a few minutes apart, and one ICLA was signed in between: the first scan has 102,262 signed rows, the second 102,263. The import and its verification count again.
 
 ## What we take over from the two rewrites
 
@@ -165,10 +165,10 @@ Indexes: `project-signature-external-id-index` (signature_project_external_id), 
 | `signature_return_url` | 54,321 (51%) | S 80%, NULL 20% | url 100%; max length 121 | both |
 | `signed_on` | 52,953 (50%) | S | iso-z >99%, iso-offset <1%, text <1%, iso-naive <1%; dates 2017-10-07 to 2026-12-23; max length 32 | v3/v4 only |
 | `note` | 52,565 (50%) | S | text >99%, padded <1%; max length 332 | both |
-| `signature_envelope_id` | 43,450 (41%) | S | uuid 100%; max length 36 | v1/v2 only |
+| `signature_envelope_id` | 43,450 (41%) | S | uuid 100%; max length 36 | both |
 | `signature_sign_url` | 42,942 (41%) | S | url 100%; max length 1735 | both |
-| `signature_callback_url` | 42,854 (40%) | S | url 100%; max length 171 | - |
-| `signature_return_url_type` | 40,000 (38%) | S | text 100%; max length 6; values: `Github` 39,304, `Gerrit` 688, `Gitlab` 8 | v1/v2 only |
+| `signature_callback_url` | 42,854 (40%) | S | url 100%; max length 171 | v3/v4 only |
+| `signature_return_url_type` | 40,000 (38%) | S | text 100%; max length 6; values: `Github` 39,304, `Gerrit` 688, `Gitlab` 8 | both |
 | `user_docusign_raw_xml` | 36,586 (35%) | S | text >99%, padded <1%; max length 12216 | both |
 | `signature_user_ccla_company_id` | 32,152 (30%) | S | uuid 100%; max length 36 | both |
 | `user_lf_username` | 26,329 (25%) | S 66%, NULL 34% | text >99%, email-like <1%, digits <1%, none-string <1%; max length 34 | both |
@@ -343,8 +343,8 @@ Indexes: `organization-name-lower-search-index` (organization_name_lower), `proj
 | `auto_enabled` | 113 (95%) | BOOL | values: `False` 65, `True` 48 | both |
 | `organization_installation_id` | 113 (95%) | N | numbers | both |
 | `auto_enabled_cla_group_id` | 50 (42%) | S | uuid 98%, empty 2%; max length 36 | v3/v4 only |
-| `skip_cla` | 21 (18%) | M | on average 1.0 entries, at most 1; the keys are data | v1/v2 only |
-| `enable_co_authors` | 16 (13%) | M | on average 1.0 entries, at most 1; the keys are data | v1/v2 only |
+| `skip_cla` | 21 (18%) | M | on average 1.0 entries, at most 1; the keys are data | both |
+| `enable_co_authors` | 16 (13%) | M | on average 1.0 entries, at most 1; the keys are data | both |
 | `note` | 5 (4%) | S | padded 100%; max length 88 | both |
 
 ### `gitlab-orgs`
@@ -551,7 +551,7 @@ These follow from the numbers. They are decided in the schema document, not here
 - **Lists inside a row become tables.** The CLA Managers of a CCLA (`signature_acl`), a user's e-mail addresses (`user_emails`, up to 23) and accounts, the document versions of a CLA Group (up to 5 for each CLA type). Approval list entries are rows already.
 - **Today's ids stay.** Links, PDFs and DocuSign envelopes refer to them. Only `projects-cla-groups` and `github-orgs` have a key that is not a UUID.
 - **Two signature tables.** ICLAs and acknowledgements in one, CCLAs in another, as `cla_signature` and `ccla` in 02.
-- **No columns for** the derived attributes, the copied names and `version`.
+- **No columns for** the derived attributes and `version`, and none for the copied names outside `events`, where they are the history.
 
 ## Open points
 
