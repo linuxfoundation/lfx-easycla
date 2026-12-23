@@ -30,7 +30,7 @@ The routes of the new service, and the routes of today's API that each one repla
 | `POST /cla/webhooks/docusign` | The five `POST /v4/signed/...` callbacks | public | Confirm the envelope with DocuSign before changing a signature |
 | `GET /cla/sign/github/{installation_id}/{repository_id}/{change_request}` | `GET /v2/repository-provider/{provider}/sign/...` | public | Redirect to the signing page in Self Serve, nothing else |
 | `GET /cla/sign/gitlab/{group_id}/{repository_id}/{merge_request}` | `GET /v4/repository-provider/gitlab/sign/...` | public | As above |
-| `GET /cla/sign/gerrit/{gerrit_uid}` | `GET /v2/gerrit/{gerrit_id}/{contract_type}/agreementUrl.html` | public | As above |
+| `GET /cla/sign/gerrit/{gerrit_uid}/{type}` | `GET /v2/gerrit/{gerrit_id}/{contract_type}/agreementUrl.html` | public | As above. `type` is `individual` or `corporate`, as in today's two links |
 | `GET /cla/sign/return/{signature_uid}` | `GET /v2/return-url/{signature_id}` | public | Redirect back to the pull request. Show nothing about the signature |
 | `GET /cla/callbacks/github/installation` | `GET /v2/github/installation` | public | The page GitHub opens after the App is installed |
 | `GET /cla/callbacks/gitlab` | `GET /v4/gitlab/oauth/callback` | public | Finish connecting a GitLab group. Accept only a state the service issued |
@@ -110,7 +110,7 @@ The service publishes these records to the search index. It offers no list route
 | List | Replaces | Record | Who sees a record |
 |---|---|---|---|
 | CLA Group search; the CLA Groups of a project | `GET /v4/cla-group/search`, `GET /v4/foundation/{projectSFID}/cla-groups`, `GET /v4/project/enabled/{foundationSFID}`, `GET /v4/company/external/{companySFID}/cla-groups`, `GET /v4/project/external/{externalID}`, `GET /v4/project/name/{projectName}` | `cla_group` | Everyone. Public fields only |
-| My CLAs | `GET /v4/my-clas` | `cla_signature` | `auditor`, asked for the caller's own grants only |
+| My CLAs | `GET /v4/my-clas` | `cla_signature` | Only the signer. The query service's direct-grant filter keeps the records the caller has a direct grant on, and on a signature that is `signer`. Access inherited from a CLA Group or a CCLA does not count |
 | The ICLAs of a CLA Group | `GET /v4/cla-group/{claGroupID}/icla/signatures`, `GET /v4/signatures/project/{claGroupID}` | `cla_signature` | `auditor` |
 | A company's contributors | `GET .../corporate-contributors`, `GET .../contributors` | `cla_signature` | `auditor` |
 | A company's CCLAs; the CCLAs of a CLA Group | `GET .../active-cla-list`, `GET /v4/company/{companySFID}/project/{projectSFID}/cla`, `GET /v4/signatures/project/{claGroupID}` | `ccla` | `auditor` |
