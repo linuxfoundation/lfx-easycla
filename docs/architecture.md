@@ -150,7 +150,7 @@ Each of the three object types has its own root path, named after the type. Rout
 | `GET /cla_groups/{uid}` and its CLA documents | None. Public fields only |
 | `POST /cla_groups` | `writer_guard` on the `project` named in the request |
 | Other routes under `/cla_groups/{uid}` | `writer`, `maintainer` or `auditor` on `cla_group:{uid}` |
-| Routes under `/cclas/{uid}` | `manager` or `auditor` on `ccla:{uid}` |
+| Routes under `/cclas/{uid}` | `manager`, `auditor` or `first_manager_guard` on `ccla:{uid}` |
 | Routes under `/cla_signatures/{uid}` | `writer`, `auditor` or `signer` on `cla_signature:{uid}` |
 | `GET /cla/authorizations/{cla_group_uid}/{username}` | `member` on `team:cla_authorization_readers` |
 | `/cla/me/...` | A signed-in user. No object |
@@ -159,6 +159,8 @@ Each of the three object types has its own root path, named after the type. Rout
 | `POST /cla/webhooks/github`, `/gitlab`, `/docusign` | None. The service verifies each call |
 
 Every guard checks one relation on one object. A route that needs two conditions has two checks at the gateway. The service makes no allow-or-deny decision about an object.
+
+One route under `/cclas/{uid}` names the first CLA Manager of a CCLA that has none. It is guarded by `first_manager_guard`. The service answers 409 when the CCLA already has a CLA Manager: that is a rule about the state of the CCLA, not about the caller.
 
 The service reads the principal from the gateway JWT in two cases only:
 
@@ -277,7 +279,8 @@ type ccla
     define cla_group: [cla_group]
     define b2b_org: [b2b_org]
     define manager: [user]
-    define auditor: manager or cla_manager from b2b_org or auditor from cla_group
+    define auditor: manager or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
+    define first_manager_guard: writer from b2b_org
 
 type cla_signature
   relations
@@ -302,7 +305,8 @@ Three relations are added to the existing `b2b_org` type:
 | | | `maintainer` | The group's CLA Maintainers, and its writers | Repositories, invalidate an ICLA, add and remove CLA Maintainers |
 | | | `auditor` | People with the View role on any project of the group, and everyone above | Read the group's repositories, signatures and activity |
 | `ccla` | One signed corporate CLA: of one signing entity of a company, for one CLA Group | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
-| | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
+| | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, the people who can view the company, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
+| | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. Nothing else |
 | `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers; the My CLAs list |
 | | | `writer` | ICLA: the group's maintainers. Acknowledgement: the CCLA's managers | Invalidate it |
 | | | `auditor` | The signer, and the auditors of its CLA Group or CCLA | Read it and download the signed PDF |
@@ -322,7 +326,7 @@ A CLA Group has no `viewer`: what it shows to everyone is public and needs no ch
 | `cla-manager`, for a company and a project | `manager` on the company's `ccla` for that CLA Group |
 | `cla-manager-designee` | No relation. It is the person who started a CCLA signing request |
 | `cla-signatory` | No relation. The signatory signs in DocuSign and needs no LFX permission |
-| `company-admin`, `contact` | Not EasyCLA's. They are roles on the company, held on `b2b_org` by the member service |
+| `company-admin`, `contact` | Not EasyCLA's. They are roles on the company, held on `b2b_org` by the member service. As today, people who can view the company read its CCLAs, and people who can edit it can name the first CLA Manager of a CCLA that has none |
 | CLA Maintainer (new) | `maintainer` on one `cla_group`. It never reaches another group |
 | Gerrit login check (machine client) | `member` of `team:cla_authorization_readers` |
 
@@ -481,6 +485,7 @@ sequenceDiagram
 - **Safe to run again.** A row keeps the id it has today. A row without an id gets one computed from its natural key. A second run writes the same rows with the same ids.
 - **Rows removed in today's system.** The last import, the one the switch depends on, loads into emptied tables. So a row that was removed in DynamoDB after an earlier run is not carried over, and neither is the test data the new service wrote before the switch. The record of published objects is kept. After the last import the reconcile job sends a delete for every published object that has no row any more, so OpenFGA and the search index match Postgres. A PDF in the bucket that no row refers to is removed.
 - **One writer at a time.** Until the switch, the import job is the only writer of imported data in Postgres, so an import can never overwrite a newer value. The last import runs after every writer of today's system is stopped, so it cannot miss a change. After the switch the import job cannot run: it checks a marker that the switch sets.
+- **Open envelopes.** A signing that is not finished is not carried over. After signing is stopped and before the last import, every DocuSign envelope of today's system that is still open is voided, so none can be signed later with no system to record it. The person starts again in the new service.
 - **Legacy ids.** A Salesforce project id is used only to find the v2 project uid. It is kept in a `legacy_` column for the import and never appears in the API.
 - **Permissions and search.** The types are in the platform's model before the first import. After an import, the reconcile job publishes the relations and index records of the imported rows.
 
@@ -492,7 +497,7 @@ sequenceDiagram
 | Self Serve | Calls today's API | A feature flag moves its CLA calls to the gateway | Calls the gateway |
 | GitHub App webhooks | Sent to today's system. A second GitHub App, installed only on a test organization, sends to the new service | The webhook address of the App is changed | Sent to the new service |
 | GitLab webhooks | Sent to today's system | A job changes the address of each existing hook | Sent to the new service |
-| DocuSign callbacks | Sent to today's system | New envelopes carry the new address | Today's `/v4` route forwards the callbacks of envelopes that were open at the switch. The new service treats a forwarded call like any other: it reads the envelope from DocuSign |
+| DocuSign callbacks | Sent to today's system | Every envelope that is still open is voided before the last import. New envelopes carry the new address | Sent to the new service. No envelope of today's system is open any more, so nothing is forwarded |
 | Gerrit login check | Calls today's API | The Auth0 action is released with the new address | Calls the gateway |
 | Links in old pull requests and e-mails | Open today's pages | | Today's hosts redirect browsers to Self Serve |
 
