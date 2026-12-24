@@ -29,7 +29,8 @@ type ccla
     define cla_group: [cla_group]
     define b2b_org: [b2b_org]
     define manager: [user]
-    define auditor: manager or cla_manager from b2b_org or auditor from cla_group
+    define auditor: manager or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
+    define first_manager_guard: writer from b2b_org
 
 type cla_signature
   relations
@@ -54,7 +55,8 @@ Three relations are added to the existing `b2b_org` type, following the architec
 | | | `maintainer` | The group's CLA Maintainers, and its writers | Repositories, invalidate an ICLA, add and remove CLA Maintainers, notification switches |
 | | | `auditor` | People who can view any project of the group, and everyone above | Read the group's repositories, signatures and activity |
 | `ccla` | One signed corporate CLA: of one signing entity of a company, for one CLA Group (see open question 9) | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
-| | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
+| | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, the people who can view the company, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
+| | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. Nothing else |
 | `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers |
 | | | `writer` | ICLA: the group's maintainers. Acknowledgement: the CCLA's managers | Invalidate it |
 | | | `auditor` | The signer, and the auditors of its CLA Group or CCLA | Read it and download the signed PDF |
@@ -89,7 +91,7 @@ Not in the model, on purpose:
 | `cla-manager`, for a company and a project | `manager` on the company's `ccla` for that CLA Group |
 | `cla-manager-designee` | No relation. It is the person who started a CCLA request |
 | `cla-signatory` | No relation. The signatory signs in DocuSign |
-| `company-admin`, `contact` | Not EasyCLA's. They are roles on the company, held in `b2b_org` |
+| `company-admin`, `contact` | Not EasyCLA's. They are roles on the company, held in `b2b_org`. As today, people who can view the company read its CCLAs, and people who can edit it can name the first CLA Manager of a CCLA that has none |
 | Any signed-in user, as a contributor | No relation. The `/cla/me` routes |
 | The Gerrit login check (a machine client) | `member` of the team `cla_authorization_readers` |
 | New: CLA Maintainer | `maintainer` on one `cla_group` |
@@ -99,7 +101,7 @@ Differences from today, for the product owner to sign off:
 - **`admin` gains** repository management and ICLA invalidation, because it becomes Manage.
 - **The LF staff roles gain** ICLA invalidation where they hold Manage.
 - **A CLA Manager's scope** becomes one CLA Group. Today it is one company and one project.
-- **A company's CLA data** is read only by people with a relation to that CCLA.
+- **A company's CLA data** is read only by people with a relation to that CCLA, to its company or to its CLA Group.
 - **Signing entities.** A CLA Manager can read the CCLAs of the other signing entities of the same company. Today the list of CLA Managers is per signing entity (see open question 9).
 
 ## What the service publishes
@@ -129,7 +131,7 @@ These routes have no object to check. The service enforces the rule itself, and 
 |---|---|---|---|
 | 1 | Imported signatures mostly have no LF username, so they get no `signer` | Set it at import where the user record has a username or the auth service finds one. Set the rest when the person next proves the GitHub or GitLab account at `/cla/me/identities` | Architects, EasyCLA team |
 | 2 | The `ccla` link on `b2b_org` is written by EasyCLA onto a type the member service owns | Follow the architect's direction. How it is published is open | Architects |
-| 3 | A CCLA with no CLA Manager left | Not solved by the model. Option: the company's `writer` can add a manager | Product owner |
+| 3 | A CCLA whose CLA Managers have all left the company. They are still on its list, so nobody can name a first one | As today: not solved in the product, a support request. A staff action for it is tracked in linuxfoundation/lfx-self-serve#7074. A CCLA with an empty list is solved: people who can edit the company name the first CLA Manager | Product owner |
 | 4 | CSV and PDF exports are for LF staff in M4. The CLA Maintainer prototype shows them too | `auditor` on the group and membership of the LF staff team, until decided | Product owner |
 | 5 | "Only LF staff create a CLA Group" is a screen rule in M4 | Make it a real check: `writer_guard` on the project and membership of the LF staff team | Product owner |
 | 6 | A company that is not a `b2b_org` yet | Its `ccla` works without the company link. Its managers cannot open the Company Lens | EasyCLA team |

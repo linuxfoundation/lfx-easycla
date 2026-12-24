@@ -81,6 +81,7 @@ The check is on `ccla:{uid}`.
 | `GET /cclas/{uid}/document` | `GET /v4/signatures/{signatureID}/signed-document` | `auditor` | Serve the signed PDF itself, never a storage link |
 | `GET /cclas/{uid}/managers` | The two `.../cla-managers` routes | `auditor` | |
 | `PUT`, `DELETE /cclas/{uid}/managers/{username}` | `POST .../cla-manager`, `DELETE .../cla-manager/{userLFID}` | `manager` | Keep at least one manager. Say in the answer of the `PUT` whether the account was found. No lookup route before it |
+| `PUT /cclas/{uid}/first_manager/{username}` | `POST .../cla-manager/initial` | `first_manager_guard` | For people who can edit the company, as today. Only for a CCLA that has no CLA Manager, otherwise 409 |
 | `POST /cclas/{uid}/manager_requests` | `POST .../cla-manager/requests` | signed in | The requester is the caller |
 | `GET /cclas/{uid}/manager_requests`; `POST .../{request_uid}/approve`, `.../deny` | `GET .../cla-manager/requests` and its approve and deny routes | `manager` | |
 | `POST /cclas/{uid}/approval_requests` | `POST /v4/notify-cla-managers` | signed in | The requester is the caller. E-mails the CLA Managers of this CCLA. Limit how often one caller can ask |

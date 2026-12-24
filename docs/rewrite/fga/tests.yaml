@@ -32,6 +32,7 @@ tuples:
   - {user: "ccla:other_foundation", relation: ccla, object: "b2b_org:other"}
   - {user: "user:olga_other_manager", relation: manager, object: "ccla:other_foundation"}
   - {user: "user:orla_org_viewer", relation: auditor, object: "b2b_org:acme"}
+  - {user: "user:erin_org_editor", relation: writer, object: "b2b_org:acme"}
 
   - {user: "cla_group:foundation_group", relation: cla_group, object: "cla_signature:ian_icla"}
   - {user: "user:ian_individual", relation: signer, object: "cla_signature:ian_icla"}
@@ -98,11 +99,32 @@ tests:
         object: "ccla:other_foundation"
         assertions: {manager: false, auditor: true}
 
-  - name: a company viewer who is not a CLA Manager does not see the CCLAs
+  - name: people who can view the company read its CCLAs but cannot change them
     check:
       - user: "user:orla_org_viewer"
         object: "ccla:acme_foundation"
+        assertions: {manager: false, auditor: true, first_manager_guard: false}
+      - user: "user:orla_org_viewer"
+        object: "ccla:acme_sub"
+        assertions: {manager: false, auditor: true}
+      - user: "user:orla_org_viewer"
+        object: "ccla:other_foundation"
         assertions: {manager: false, auditor: false}
+
+  - name: people who can edit the company can name a first CLA Manager, and nothing more
+    check:
+      - user: "user:erin_org_editor"
+        object: "ccla:acme_foundation"
+        assertions: {manager: false, auditor: true, first_manager_guard: true}
+      - user: "user:erin_org_editor"
+        object: "ccla:other_foundation"
+        assertions: {manager: false, auditor: false, first_manager_guard: false}
+      - user: "user:cara_cla_manager"
+        object: "ccla:acme_sub"
+        assertions: {first_manager_guard: false}
+      - user: "user:pat_project_writer"
+        object: "ccla:acme_foundation"
+        assertions: {first_manager_guard: false}
 
   - name: only people of the company can open its Company Lens
     check:
@@ -153,6 +175,18 @@ tests:
         assertions: {writer: false, auditor: true}
       - user: "user:olga_other_manager"
         object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: false}
+
+  - name: people who can view the company read its employees' acknowledgements, and no ICLA
+    check:
+      - user: "user:orla_org_viewer"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: true}
+      - user: "user:erin_org_editor"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: true}
+      - user: "user:orla_org_viewer"
+        object: "cla_signature:ian_icla"
         assertions: {writer: false, auditor: false}
 
   - name: the Gerrit login check is a machine client in a team

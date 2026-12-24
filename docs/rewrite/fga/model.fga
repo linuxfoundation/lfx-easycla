@@ -30,7 +30,8 @@ type project
 # Stand-in, plus the proposed additions.
 type b2b_org
   relations
-    define auditor: [user]
+    define writer: [user]
+    define auditor: [user] or writer
     # Proposed: the company's CCLAs, so that their CLA Managers can enter the
     # Company Lens and see the company's other CCLAs.
     define ccla: [ccla]
@@ -55,7 +56,11 @@ type ccla
     define b2b_org: [b2b_org]
     # The CLA Managers of this CCLA, added by name.
     define manager: [user]
-    define auditor: manager or cla_manager from b2b_org or auditor from cla_group
+    # As today, people who can view the company read its CCLAs.
+    define auditor: manager or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
+    # People who can edit the company. Checked on one route only: naming the
+    # first CLA Manager of a CCLA that has none.
+    define first_manager_guard: writer from b2b_org
 
 # An individual CLA, or an employee's acknowledgement under a CCLA.
 type cla_signature
