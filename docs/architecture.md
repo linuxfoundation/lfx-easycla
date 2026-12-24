@@ -162,10 +162,11 @@ Every guard checks one relation on one object. A route that needs two conditions
 
 One route under `/cclas/{uid}` names the first CLA Manager of a CCLA that has none. It is guarded by `first_manager_guard`. The service answers 409 when the CCLA already has a CLA Manager: that is a rule about the state of the CCLA, not about the caller.
 
-The service reads the principal from the gateway JWT in two cases only:
+The service reads the principal from the gateway JWT in three cases only:
 
 - **The caller's own routes (`/cla/me`).** They hold the caller's contributor record, the caller's linked accounts, what the caller still needs for one CLA Group, and the caller's signing requests. They never return or change a CLA Group, a CCLA or a signature.
 - **Requests on behalf of the caller.** A signing request, a request to become a CLA Manager and a request for approval record the caller as the requester. The caller needs no relation to ask. What is created gives the caller no permission until someone with the permission acts on it.
+- **The activity log.** Every change to a CLA Group, a CCLA or a signature records who made it. The principal is used only to write that entry. Whether the change is allowed was decided by the guard.
 
 Collections are not served by the service. The CLA Groups, CCLAs and signatures a caller may see come from the query service, My CLAs included.
 
@@ -390,7 +391,7 @@ sequenceDiagram
 - **Duplicates and redelivery.** Delivery is at least once, and the same full state applied twice has no effect. fga-sync reads all access messages from one stream, in one order, with one message in flight. A message it retries is therefore applied before any later one, and a retry cannot bring back a removed permission. The indexer retries a failed message for a few seconds without holding back later ones, so an older record can land after a newer one. Then a list can show old data until that object is published again. It cannot show a record to someone who lost access, because the query service checks the relation in OpenFGA for every record it returns.
 - **Retries.** A row stays unsent until NATS has stored the message. The worker retries with a growing delay.
 - **Failure.** A row that keeps failing raises an alert and does not block the rows of other objects.
-- **Repair.** fga-sync and the indexer drop a message after their last retry. So a scheduled reconcile run writes an outbox row for every object that changed in the last two days, and its current state is published once more. A full run covers every object, and sends a delete for every published object that has no row any more. It is started by hand, after an import or to rebuild OpenFGA or the search index from Postgres. It is sent at a limited rate, because fga-sync applies one message at a time for the whole platform.
+- **Repair.** fga-sync and the indexer drop a message after their last retry. So a scheduled reconcile run writes an outbox row for every object that changed or was removed in the last two days. A changed object has its current state published once more, and a removed object has its delete sent once more. The run finds removed objects in the record of published objects, where they stay for that time, marked as removed. A full run covers every object, and sends a delete for every published object that has no row any more. It is started by hand, after an import or to rebuild OpenFGA or the search index from Postgres. It is sent at a limited rate, because fga-sync applies one message at a time for the whole platform.
 - **Delay.** A new or removed permission takes effect when fga-sync has applied the message, shortly after the change. The answer to the caller does not wait for it.
 
 ### From a webhook to the check on a pull request
@@ -451,12 +452,12 @@ sequenceDiagram
 ```
 
 - **The webhook is only a trigger.** The state comes from DocuSign's answer to the service's own call.
-- **One envelope.** The signing request is written before DocuSign is called. A unique key allows one open request per person, CLA Group and document version, so two calls at the same time get the same row. Only the call that holds the request creates its envelope. The other one waits and gets the same signing link.
+- **One envelope.** The signing request is written before DocuSign is called. A unique key allows one open request per person, CLA Group, document version and what is signed: an ICLA, or the CCLA of one signing entity. So two calls at the same time get the same row, and requests for two signing entities never share an envelope. Only the call that holds the request creates its envelope. The other one waits and gets the same signing link.
 - **A lost envelope id.** Every envelope carries the uid of its signing request. If the service stops after DocuSign created the envelope and before the id is stored, the next call or the refresh job finds the envelope at DocuSign by that uid and stores the id. No second envelope is created.
 - **One result.** The signing request row is locked while a result is applied, and one request creates at most one signature or CCLA. The webhook and the refresh job can run at the same time without creating two.
 - **The signed PDF.** The transaction that creates the signature or the CCLA marks its PDF as pending. The refresh job downloads each pending PDF from DocuSign and stores it, and tries again until the file is in the bucket, also when the request was completed long ago. A signature is valid from the moment it is created. Until its PDF is stored, the download route answers that the document is not ready yet.
 - **Forward only.** An envelope moves from sent to completed, declined or voided. A request that is completed is never changed by a later status.
-- **Limits.** Each caller can start a limited number of signing requests in a period. An open envelope is used again, and none is created for someone who has signed, so a caller cannot create envelopes without end.
+- **Limits.** Each caller can start a limited number of signing requests in a period. An open envelope is used again, and none is created when the same agreement is already signed: the person's ICLA, or that signing entity's CCLA, for that CLA Group. So a caller cannot create envelopes without end.
 - **A new CCLA.** The person who started the request becomes the first CLA Manager, in the same transaction that creates the CCLA. Until then the request gives no permission.
 
 ### Import from today's system
@@ -524,7 +525,7 @@ After the switch the new service catches up on what happened during the window. 
 | Signing requests | Postgres | Personal data | Not imported. Starts empty |
 | Activity log: who changed what | Postgres | Personal data | Written in the same transaction as the change |
 | Stored webhook events | Postgres | Commit authors' names and e-mail addresses | Removed after a retention period |
-| Outbox rows and the record of published objects | Postgres | No | The record lists every object the service has published and not deleted again |
+| Outbox rows and the record of published objects | Postgres | No | The record lists every object the service has published. A removed object stays in it for two days, marked as removed, so its delete can be sent again |
 | Signed PDFs and CLA document PDFs | S3, private bucket | Personal data, signatures | Read only through the service. The only copy of a signed document outside DocuSign |
 
 Why the service keeps contributor records: the check on a pull request must decide, with no user present, whether a commit author is covered. The author is known only by a GitHub or GitLab account id or by an e-mail address. So the service keeps, for each person who signed or started to sign, the proven accounts and the e-mail addresses. It is not a user profile. Names and other profile data come from the auth service when they are shown.
