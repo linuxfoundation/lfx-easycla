@@ -1,0 +1,74 @@
+# Copyright The Linux Foundation and each contributor to LFX.
+# SPDX-License-Identifier: MIT
+
+model
+  schema 1.1
+
+# DRAFT for review. Not the authoritative model and not yet a proposed change
+# to lfx-v2-helm. It makes ../02-authorization-model.md runnable with the
+# OpenFGA CLI: `fga model test --tests tests.yaml`.
+#
+# `user`, `team`, `project` and `b2b_org` are minimal stand-ins for types that
+# already exist in the platform model. Only the three relations at the end of
+# `b2b_org` are proposed additions to it.
+
+type user
+
+type team
+  relations
+    define member: [user]
+
+# Stand-in. The real type has more relations; these are the ones EasyCLA reads.
+type project
+  relations
+    define parent: [project]
+    define writer: [user] or writer from parent
+    define auditor: [user] or writer or auditor from parent
+    define writer_guard: writer
+    define auditor_guard: auditor
+
+# Stand-in, plus the proposed additions.
+type b2b_org
+  relations
+    define writer: [user]
+    define auditor: [user] or writer
+    # Proposed: the company's CCLAs, so that their CLA Managers can enter the
+    # Company Lens and see the company's other CCLAs.
+    define ccla: [ccla]
+    define cla_manager: manager from ccla
+    # Checked by the UI only, to open the Company Lens.
+    define nav_guard: auditor or cla_manager
+
+# A CLA Group: its documents, projects, repositories and signatures.
+type cla_group
+  relations
+    # Every project of the group: the foundation and each enrolled project.
+    define project: [project]
+    define writer: writer_guard from project
+    # The CLA Maintainers of this group, added by name.
+    define maintainer: [user] or writer
+    define auditor: maintainer or auditor_guard from project
+
+# A company's signed corporate CLA for one CLA Group.
+type ccla
+  relations
+    define cla_group: [cla_group]
+    define b2b_org: [b2b_org]
+    # The CLA Managers of this CCLA, added by name.
+    define manager: [user]
+    # As today, people who can view the company read its CCLAs.
+    define auditor: manager or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
+    # People who can edit the company. Checked on one route only: naming the
+    # first CLA Manager of a CCLA that has none.
+    define first_manager_guard: writer from b2b_org
+
+# An individual CLA, or an employee's acknowledgement under a CCLA.
+type cla_signature
+  relations
+    # Exactly one of the two: an individual CLA has a cla_group, an
+    # acknowledgement has a ccla.
+    define cla_group: [cla_group]
+    define ccla: [ccla]
+    define signer: [user]
+    define writer: maintainer from cla_group or manager from ccla
+    define auditor: signer or writer or auditor from cla_group or auditor from ccla
