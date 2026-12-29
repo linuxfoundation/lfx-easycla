@@ -508,6 +508,7 @@ CREATE INDEX IF NOT EXISTS idx_signatures_group_user        ON signatures(cla_gr
 CREATE INDEX IF NOT EXISTS idx_signatures_user              ON signatures(user_id);
 CREATE INDEX IF NOT EXISTS idx_signatures_ccla              ON signatures(ccla_id) WHERE ccla_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_signatures_envelope          ON signatures(docusign_envelope_id) WHERE docusign_envelope_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cclas_approved ON cclas(signing_entity_id, cla_group_id) WHERE approved;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_signatures_request ON signatures(signing_request_id) WHERE signing_request_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cclas_request      ON cclas(signing_request_id) WHERE signing_request_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_signing_requests_open ON signing_requests(cla_group_id, user_id, kind, COALESCE(signing_entity_id, '00000000-0000-0000-0000-000000000000')) WHERE status = 'open';
