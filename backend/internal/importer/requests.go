@@ -11,7 +11,7 @@ import (
 )
 
 // convertManagerRequest imports a cla-manager-requests row.
-func convertManagerRequest(_ context.Context, b *batch, it dynamo.Item) error {
+func convertManagerRequest(ctx context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "request_id")
 	if id == "" {
 		b.skip(str(it, "request_id"), "no id", "request_id is not a UUID")
@@ -21,6 +21,14 @@ func convertManagerRequest(_ context.Context, b *batch, it dynamo.Item) error {
 	username := str(it, "user_id")
 	if groupID == "" || entityID == "" || username == "" {
 		b.skip(id, "no CLA Group, company or requester", "")
+		return nil
+	}
+	account, err := b.plan.account(ctx, username)
+	if err != nil {
+		return err
+	}
+	if account == nil {
+		b.skip(id, "requester has no LF account", "")
 		return nil
 	}
 	status := strings.ToLower(str(it, "status"))

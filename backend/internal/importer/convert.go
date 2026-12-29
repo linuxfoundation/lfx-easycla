@@ -63,18 +63,25 @@ func num(it dynamo.Item, name string) (int64, bool) {
 
 // boolean returns a BOOL attribute or the strings true/false; missing means the given default.
 func boolean(it dynamo.Item, name string, def bool) bool {
+	if v, ok := boolAttr(it, name); ok {
+		return v
+	}
+	return def
+}
+
+func boolAttr(it dynamo.Item, name string) (bool, bool) {
 	switch v := it[name].(type) {
 	case *types.AttributeValueMemberBOOL:
-		return v.Value
+		return v.Value, true
 	case *types.AttributeValueMemberS:
 		switch strings.ToLower(strings.TrimSpace(v.Value)) {
 		case "true":
-			return true
+			return true, true
 		case "false":
-			return false
+			return false, true
 		}
 	}
-	return def
+	return false, false
 }
 
 // stringList returns a string set or a list of strings, trimmed, without empty values.

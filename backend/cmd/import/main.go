@@ -26,6 +26,7 @@ import (
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/db"
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/importer"
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/platform"
 )
 
 func main() {
@@ -33,8 +34,14 @@ func main() {
 	tables := flag.String("tables", "", "comma-separated source tables in import order (default: all known)")
 	clean := flag.Bool("clean", false, "empty the easycla tables first and import everything again")
 	dryRun := flag.Bool("dry-run", false, "read and convert, write nothing")
+	prepareUsers := flag.Bool("prepare-users", false, "precheck signer evidence without changing service tables (requires --user-check-ttl)")
+	userCheckTTL := flag.Duration("user-check-ttl", 0, "reuse unchanged signer decisions for this long (1s to 24h, default fresh)")
 	limit := flag.Int("limit", 0, "stop each table after this many rows (smoke test)")
 	flag.Parse()
+	if flag.NArg() != 0 || *limit < 0 || (*clean && (*limit != 0 || *tables != "")) {
+		fmt.Fprintln(os.Stderr, "invalid arguments: --clean requires a full import, --limit must be non-negative")
+		os.Exit(2)
+	}
 	if *clean && *dryRun {
 		fmt.Fprintln(os.Stderr, "--clean cannot be combined with --dry-run")
 		os.Exit(2)
@@ -49,42 +56,56 @@ func main() {
 		log.Error("dynamodb", "err", err)
 		os.Exit(1)
 	}
-	cfg, err := db.ConnConfigFromEnv()
-	if err != nil {
-		log.Error("database configuration", "err", err)
-		os.Exit(1)
+	var pool *pgxpool.Pool
+	if !*dryRun {
+		cfg, err := db.ConnConfigFromEnv()
+		if err != nil {
+			log.Error("database configuration", "err", err)
+			os.Exit(1)
+		}
+		poolCfg, err := pgxpool.ParseConfig("")
+		if err != nil {
+			log.Error("pool configuration", "err", err)
+			os.Exit(1)
+		}
+		poolCfg.ConnConfig = cfg
+		poolCfg.MaxConns = 4
+		pool, err = pgxpool.NewWithConfig(ctx, poolCfg)
+		if err != nil {
+			log.Error("database", "err", err)
+			os.Exit(1)
+		}
+		defer pool.Close()
+		if err := pool.Ping(ctx); err != nil {
+			log.Error("database ping", "err", err)
+			os.Exit(1)
+		}
 	}
-	poolCfg, err := pgxpool.ParseConfig("")
-	if err != nil {
-		log.Error("pool configuration", "err", err)
-		os.Exit(1)
-	}
-	poolCfg.ConnConfig = cfg
-	poolCfg.MaxConns = 4
-	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
-	if err != nil {
-		log.Error("database", "err", err)
-		os.Exit(1)
-	}
-	defer pool.Close()
-	if err := pool.Ping(ctx); err != nil {
-		log.Error("database ping", "err", err)
-		os.Exit(1)
-	}
-
 	var names []string
 	if *tables != "" {
 		for _, t := range strings.Split(*tables, ",") {
-			if t = strings.TrimSpace(t); t != "" {
-				names = append(names, t)
-			}
+			names = append(names, strings.TrimSpace(t))
 		}
 	}
-	opts := importer.Options{Stage: stageOf(*stage), Tables: names, Clean: *clean, DryRun: *dryRun, Limit: *limit}
+	opts := importer.Options{PrepareUsers: *prepareUsers, UserCheckTTL: *userCheckTTL, Stage: stageOf(*stage), Tables: names, Clean: *clean, DryRun: *dryRun, Limit: *limit}
+	if url := os.Getenv("NATS_URL"); url != "" {
+		client, err := platform.Connect(url)
+		if err != nil {
+			log.Error("platform", "err", err)
+			os.Exit(1)
+		}
+		defer client.Close()
+		opts.Directory = client
+	} else if !*dryRun {
+		log.Error("NATS_URL is required for a live import")
+		os.Exit(2)
+	} else {
+		log.Warn("no NATS_URL: dry run cannot verify accounts or projects")
+	}
 	start := time.Now()
 	reports, err := importer.New(reader, pool, log, opts).Run(ctx)
 	for _, r := range reports {
-		log.Info("table", "name", r.Table, "scanned", r.Scanned, "imported", r.Imported, "quarantined", r.Quarantined, "resumed", r.Resumed)
+		log.Info("table", "report", r)
 	}
 	if err != nil {
 		log.Error("import failed", "err", err, "elapsed", time.Since(start).Round(time.Millisecond).String())

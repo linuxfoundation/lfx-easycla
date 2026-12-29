@@ -6,6 +6,7 @@ package db
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 
@@ -31,7 +32,7 @@ func ConnConfigFromEnv() (*pgx.ConnConfig, error) {
 	}
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse DATABASE_DSN: %w", err)
+		return nil, fmt.Errorf("invalid DATABASE_DSN")
 	}
 	cfg.RuntimeParams["search_path"] = SearchPath
 	return cfg, nil
@@ -59,12 +60,12 @@ func connConfigFromDiscreteEnv() (*pgx.ConnConfig, error) {
 	if sslMode == "" {
 		sslMode = "require"
 	}
-	cfg, err := pgx.ParseConfig(fmt.Sprintf("sslmode=%s", sslMode))
+	// pgx builds TLS and fallback connections from the host at parse time.
+	params := url.Values{"host": {os.Getenv("DB_HOST")}, "port": {strconv.Itoa(int(port))}, "sslmode": {sslMode}}
+	cfg, err := pgx.ParseConfig("postgres://?" + params.Encode())
 	if err != nil {
 		return nil, fmt.Errorf("DB_SSLMODE %q: %w", sslMode, err)
 	}
-	cfg.Host = os.Getenv("DB_HOST")
-	cfg.Port = port
 	cfg.User = os.Getenv("DB_USER")
 	cfg.Password = os.Getenv("DB_PASSWORD")
 	cfg.Database = os.Getenv("DB_NAME")

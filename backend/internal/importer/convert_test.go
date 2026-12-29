@@ -12,7 +12,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/platform"
 )
+
+func newBatch(source string) *batch { return &batch{source: source, plan: newSelection(nil)} }
 
 func s(v string) *types.AttributeValueMemberS { return &types.AttributeValueMemberS{Value: v} }
 func n(v string) *types.AttributeValueMemberN { return &types.AttributeValueMemberN{Value: v} }
@@ -60,6 +63,7 @@ func TestValidLogin(t *testing.T) {
 
 func TestConvertUserWritesIdentitiesAndEmails(t *testing.T) {
 	b := newBatch("users")
+	b.plan.candidates["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] = userChoice{id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", username: "alice"}
 	it := dynamo.Item{
 		"user_id":              s("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
 		"user_name":            s("Alice"),
@@ -145,7 +149,7 @@ func TestConvertProjectWritesDocumentsWithStableIDs(t *testing.T) {
 
 func TestSelectSourcesKeepsImportOrder(t *testing.T) {
 	got, err := selectSources([]string{"users", "projects"})
-	if err != nil || len(got) != 2 || got[0].Name != "users" {
+	if err != nil || len(got) != 2 || got[0].Name != "projects" {
 		t.Errorf("selectSources = %v %v", got, err)
 	}
 	if _, err := selectSources([]string{"signatures"}); err == nil {
@@ -182,7 +186,7 @@ func TestConvertClaGroupProjectQuarantinesIncompleteRows(t *testing.T) {
 	err := convertClaGroupProject(context.Background(), b, dynamo.Item{
 		"project_sfid": s("a092M00001IV3znQAD"), "cla_group_id": s("11111111-1111-4111-8111-111111111111"), "foundation_sfid": s("a092M00001IV3znQAD"),
 	})
-	if err != nil || len(b.writes) != 1 || b.writes[0].ifNoRow == "" || b.writes[0].args[3] != true {
+	if err != nil || len(b.writes) != 1 || b.writes[0].probe == "" || b.writes[0].args[3] != true {
 		t.Errorf("complete row: err=%v writes=%+v", err, b.writes)
 	}
 }
@@ -212,6 +216,8 @@ func TestConvertCCLAWritesManagersAndLists(t *testing.T) {
 		"user_docusign_date_signed": s("2024-01-10T09:00:00"), "signing_entity_name": s("Example Inc."),
 	}
 	b := newBatch("dev/signatures:ccla")
+	b.plan.accounts["alice"] = &platform.Account{Username: "alice"}
+	b.plan.accounts["bob"] = &platform.Account{Username: "bob"}
 	if err := convertCCLA(context.Background(), b, it); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +247,7 @@ func TestConvertCCLAWritesManagersAndLists(t *testing.T) {
 			closes++
 		}
 	}
-	if managers != 2 || listUpdates != 2 || listInserts != 2 || closes != 1 {
+	if managers != 2 || listUpdates != 0 || listInserts != 2 || closes != 1 {
 		t.Errorf("managers=%d updates=%d inserts=%d closes=%d", managers, listUpdates, listInserts, closes)
 	}
 	// an empty ACL must send an empty array to the DELETE, never NULL
@@ -349,7 +355,7 @@ func TestConvertApprovalCompanyEventAndOrganizations(t *testing.T) {
 	}
 	b = newBatch("dev/gerrit-instances")
 	_ = convertGerrit(context.Background(), b, dynamo.Item{"gerrit_id": s("92000000-0000-4000-8000-000000000001"), "project_id": s("11111111-1111-4111-8111-111111111111"), "gerrit_name": s("gerrit")})
-	if len(b.writes) != 1 || b.writes[0].ifNoRow == "" {
+	if len(b.writes) != 1 || b.writes[0].probe == "" {
 		t.Errorf("gerrit write: %+v", b.writes)
 	}
 	b = newBatch("dev/repositories")
@@ -358,6 +364,7 @@ func TestConvertApprovalCompanyEventAndOrganizations(t *testing.T) {
 		t.Errorf("repository write: %+v", b.writes)
 	}
 	b = newBatch("dev/cla-manager-requests")
+	b.plan.accounts["alice"] = &platform.Account{Username: "alice"}
 	_ = convertManagerRequest(context.Background(), b, dynamo.Item{"request_id": s("94000000-0000-4000-8000-000000000001"), "project_id": s("11111111-1111-4111-8111-111111111111"), "company_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "user_id": s("alice"), "status": s("Approved")})
 	if len(b.writes) != 1 || b.writes[0].args[6] != "approved" || b.writes[0].probe == "" {
 		t.Errorf("request write: %+v", b.writes)

@@ -16,7 +16,7 @@ import (
 )
 
 // convertProject maps a projects row to cla_groups and its document lists to cla_group_documents.
-func convertProject(_ context.Context, b *batch, it dynamo.Item) error {
+func convertProject(ctx context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "project_id")
 	if id == "" {
 		b.skip(str(it, "project_id"), "no id", "project_id is not a UUID")
@@ -31,20 +31,24 @@ func convertProject(_ context.Context, b *batch, it dynamo.Item) error {
 	if foundation == "" {
 		foundation = str(it, "project_external_id")
 	}
+	uid, err := b.project(ctx, id, "foundation", foundation)
+	if err != nil {
+		return err
+	}
 	created, createdOK := timeAttr(it, "date_created")
 	updated, updatedOK := timeAttr(it, "date_modified")
 	b.exec(`INSERT INTO cla_groups (id, name, description, legacy_foundation_sfid, icla_enabled, ccla_enabled, ccla_requires_icla,
-	          template_id, note, created_on, updated_on)
-	        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid, $9, COALESCE($10, NOW()), COALESCE($11, $10, NOW()))
+	          template_id, note, created_on, updated_on, foundation_project_uid)
+	        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid, $9, COALESCE($10, NOW()), COALESCE($11, $10, NOW()), $12)
 	        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
-	          legacy_foundation_sfid = EXCLUDED.legacy_foundation_sfid, icla_enabled = EXCLUDED.icla_enabled,
+	          legacy_foundation_sfid = EXCLUDED.legacy_foundation_sfid, foundation_project_uid = EXCLUDED.foundation_project_uid, icla_enabled = EXCLUDED.icla_enabled,
 	          ccla_enabled = EXCLUDED.ccla_enabled, ccla_requires_icla = EXCLUDED.ccla_requires_icla,
 	          template_id = EXCLUDED.template_id, note = EXCLUDED.note, created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
 		id, name, nullable(str(it, "project_description")), nullable(foundation),
 		boolean(it, "project_icla_enabled", true), boolean(it, "project_ccla_enabled", true),
 		boolean(it, "project_ccla_requires_icla_signature", false),
 		nullable(uuidStr(it, "project_template_id")), nullable(str(it, "note")),
-		nullableTime(created, createdOK), nullableTime(updated, updatedOK))
+		nullableTime(created, createdOK), nullableTime(updated, updatedOK), uid)
 	for claType, attr := range map[string]string{"icla": "project_individual_documents", "ccla": "project_corporate_documents"} {
 		for i, doc := range maps(it, attr) {
 			if err := convertDocument(b, id, claType, i, doc); err != nil {
@@ -61,7 +65,7 @@ func convertDocument(b *batch, groupID, claType string, position int, doc dynamo
 	major, okMajor := num(doc, "document_major_version")
 	minor, _ := num(doc, "document_minor_version")
 	if !okMajor {
-		b.skip(groupID, "document without a major version", claType+" "+str(doc, "document_name"))
+		b.warn(groupID, "document skipped without a major version", claType+" "+str(doc, "document_name"))
 		return nil
 	}
 	created, createdOK := timeAttr(doc, "document_creation_date")
@@ -69,7 +73,7 @@ func convertDocument(b *batch, groupID, claType string, position int, doc dynamo
 	if createdOK {
 		createdKey = created.Format("2006-01-02T15:04:05.999999999Z")
 	} else {
-		b.skip(groupID, "document without a creation date, id from its position", claType+" "+str(doc, "document_name"))
+		b.warn(groupID, "document without a creation date, id from its position", claType+" "+str(doc, "document_name"))
 	}
 	id := derivedID("cla_group_documents", groupID, claType, strconv.FormatInt(major, 10)+"."+strconv.FormatInt(minor, 10), createdKey)
 	var tabs any

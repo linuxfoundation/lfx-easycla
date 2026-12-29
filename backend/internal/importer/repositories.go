@@ -11,7 +11,7 @@ import (
 )
 
 // convertRepository imports a repositories row. A CLA Group that is not in Postgres leaves cla_group_id empty.
-func convertRepository(_ context.Context, b *batch, it dynamo.Item) error {
+func convertRepository(ctx context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "repository_id")
 	if id == "" {
 		b.skip(str(it, "repository_id"), "no id", "repository_id is not a UUID")
@@ -37,16 +37,20 @@ func convertRepository(_ context.Context, b *batch, it dynamo.Item) error {
 	}
 	created, createdOK := timeAttr(it, "date_created")
 	updated, updatedOK := timeAttr(it, "date_modified")
+	uid, err := b.project(ctx, id, "project", sfid)
+	if err != nil {
+		return err
+	}
 	b.exec(`INSERT INTO repositories (id, cla_group_id, provider, external_id, organization_name, name, full_path, url, legacy_project_sfid,
-	          enabled, is_remote_deleted, was_cla_enforced, note, created_on, updated_on)
+	          enabled, is_remote_deleted, was_cla_enforced, note, created_on, updated_on, project_uid)
 	        VALUES ($1, (SELECT id FROM cla_groups WHERE id = $2::uuid), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-	          COALESCE($14, NOW()), COALESCE($15, $14, NOW()))
+	          COALESCE($14, NOW()), COALESCE($15, $14, NOW()), $16)
 	        ON CONFLICT (id) DO UPDATE SET cla_group_id = EXCLUDED.cla_group_id, provider = EXCLUDED.provider, external_id = EXCLUDED.external_id,
 	          organization_name = EXCLUDED.organization_name, name = EXCLUDED.name, full_path = EXCLUDED.full_path, url = EXCLUDED.url,
-	          legacy_project_sfid = EXCLUDED.legacy_project_sfid, enabled = EXCLUDED.enabled, is_remote_deleted = EXCLUDED.is_remote_deleted,
+	          legacy_project_sfid = EXCLUDED.legacy_project_sfid, project_uid=EXCLUDED.project_uid, enabled = EXCLUDED.enabled, is_remote_deleted = EXCLUDED.is_remote_deleted,
 	          was_cla_enforced = EXCLUDED.was_cla_enforced, note = EXCLUDED.note, created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
-		id, nullable(uuidStr(it, "repository_project_id")), provider, extID, org, name, nullable(str(it, "repository_full_path")),
+		id, b.optionalGroup(it, "repository_project_id", id), provider, extID, org, name, nullable(str(it, "repository_full_path")),
 		nullable(str(it, "repository_url")), nullable(sfid), boolean(it, "enabled", true), boolean(it, "is_remote_deleted", false),
-		boolean(it, "was_cla_enforced", false), nullable(str(it, "note")), nullableTime(created, createdOK), nullableTime(updated, updatedOK))
+		boolean(it, "was_cla_enforced", false), nullable(str(it, "note")), nullableTime(created, createdOK), nullableTime(updated, updatedOK), uid)
 	return nil
 }

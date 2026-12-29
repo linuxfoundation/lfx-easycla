@@ -15,7 +15,7 @@ import (
 const eventDayLayout = "02-01-2006"
 
 // convertEvent imports an events row into activity_events. Legacy ids go to the legacy JSON.
-func convertEvent(_ context.Context, b *batch, it dynamo.Item) error {
+func convertEvent(ctx context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "event_id")
 	if id == "" {
 		b.skip(str(it, "event_id"), "no id", "event_id is not a UUID")
@@ -49,12 +49,10 @@ func convertEvent(_ context.Context, b *batch, it dynamo.Item) error {
 		keep("event_user_id", "event_user_id")
 	}
 	groupID := uuidStr(it, "event_cla_group_id")
-	if groupID == "" {
-		if u := uuidStr(it, "event_project_id"); u != "" {
-			groupID = u
-		} else {
-			keep("event_project_id", "event_project_id")
-		}
+	if u := uuidStr(it, "event_project_id"); u == "" {
+		keep("event_project_id", "event_project_id")
+	} else if groupID == "" {
+		groupID = u
 	}
 	keep("event_project_sfid", "event_project_sfid")
 	keep("event_company_sfid", "event_company_sfid")
@@ -80,17 +78,21 @@ func convertEvent(_ context.Context, b *batch, it dynamo.Item) error {
 		}
 		return nil
 	}
+	uid, err := b.project(ctx, id, "project", str(it, "event_project_sfid"))
+	if err != nil {
+		return err
+	}
 	b.exec(`INSERT INTO activity_events (id, event_type, occurred_on, actor_user_id, actor_username, actor_name, cla_group_id, cla_group_name,
-	          project_name, signing_entity_id, company_name, summary, data, contains_pii, legacy, created_on, updated_on)
-	        VALUES ($1, $2, $3::timestamptz, $4::uuid, $5, $6, $7::uuid, $8, $9, $10::uuid, $11, $12, $13, $14, $15::jsonb, COALESCE($16::timestamptz, $3::timestamptz), COALESCE($17::timestamptz, $16::timestamptz, $3::timestamptz))
+	          project_name, signing_entity_id, company_name, summary, data, contains_pii, legacy, created_on, updated_on, project_uid)
+	        VALUES ($1, $2, $3::timestamptz, $4::uuid, $5, $6, $7::uuid, $8, $9, $10::uuid, $11, $12, $13, $14, $15::jsonb, COALESCE($16::timestamptz, $3::timestamptz), COALESCE($17::timestamptz, $16::timestamptz, $3::timestamptz), $18)
 	        ON CONFLICT (id) DO UPDATE SET event_type = EXCLUDED.event_type, occurred_on = EXCLUDED.occurred_on, actor_user_id = EXCLUDED.actor_user_id,
 	          actor_username = EXCLUDED.actor_username, actor_name = EXCLUDED.actor_name, cla_group_id = EXCLUDED.cla_group_id,
 	          cla_group_name = EXCLUDED.cla_group_name, project_name = EXCLUDED.project_name, signing_entity_id = EXCLUDED.signing_entity_id,
 	          company_name = EXCLUDED.company_name, summary = EXCLUDED.summary, data = EXCLUDED.data, contains_pii = EXCLUDED.contains_pii,
-	          legacy = EXCLUDED.legacy, created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
+	          legacy = EXCLUDED.legacy, project_uid=EXCLUDED.project_uid, created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
 		id, eventType, occurred, actorID, nullable(str(it, "event_lf_username")), nullable(str(it, "event_user_name")),
 		nullable(groupID), nullable(str(it, "event_cla_group_name")), nullable(projectName), nullable(uuidStr(it, "event_company_id")),
 		nullable(str(it, "event_company_name")), nullable(str(it, "event_summary")), nullable(str(it, "event_data")),
-		boolean(it, "contains_pii", false), legacyJSON, dayTime("date_created"), dayTime("date_modified"))
+		boolean(it, "contains_pii", false), legacyJSON, dayTime("date_created"), dayTime("date_modified"), uid)
 	return nil
 }

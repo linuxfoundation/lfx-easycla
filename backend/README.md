@@ -3,29 +3,59 @@
 
 # EasyCLA backend
 
-Go module `github.com/linuxfoundation/lfx-easycla/backend`: the schema (`db/migrations`), the migration runner (`cmd/migrate`) and the import from today's EasyCLA (`cmd/import`).
+`cmd/migrate` applies the embedded PostgreSQL migrations. `cmd/import` reads twelve legacy DynamoDB tables into the `easycla` schema. The source permissions are `DescribeTable` and `Scan`. Only PostgreSQL receives writes. The importer sends read requests to NATS and publishes no search or permission changes.
 
-## Import from today's EasyCLA
+## Rehearse locally
 
-`cmd/import` reads the `cla-<stage>-*` DynamoDB tables (scan only, nothing is ever written there) and upserts the rows into the `easycla` schema by their ids, so it can run at any time:
+Use Go 1.26 and a private PostgreSQL 17 database owned by the importing user. Copy `import.env.example` to the ignored `import.env.secret`. Set the stage, AWS profile, database and a trusted NATS endpoint for the **same** environment. The Makefile sources this file. Keep the two stages in separate databases.
 
-- an interrupted table continues from its checkpoint (`import_checkpoints`, keyed by stage and pass, so a `dev` checkpoint is never resumed by a `prod` run);
-- a finished table is scanned again on the next run and refreshed in place;
-- `--clean` empties every table of the schema first and imports everything again;
-- `--dry-run` reads and converts without a write; `--limit N` stops each table after N rows;
-- a row the schema cannot take is recorded in `import_quarantine` by id and reason, never as a copy.
-
-Configuration is the environment only: `DATABASE_DSN` (or `DB_*`), `EASYCLA_STAGE`, and the standard AWS variables. `import.env.example` lists them; a filled copy goes to `import.env.secret`, which git ignores.
-
-```
+```sh
 make migrate
-make import ARGS="--tables projects,users --limit 200"
-make import-clean
+make import-dry-run ARGS="--tables projects --limit 10"
+make import
+make import
 ```
 
-### Passes
+- A dry run performs conversions without PostgreSQL or writes. It cannot test foreign keys. Omitting `NATS_URL` skips directory verification only on a dry run.
+- `--tables` accepts pass names from the table below. Parents must already be present when importing a subset. `--limit N` stops after N scanned rows **per pass** and leaves checkpoints alone. Selection still reads the required projections to choose consistent winners.
+- Each full page commits the service rows, issues and typed DynamoDB continuation key together. Repeat the command to resume an interrupted pass. Completed passes rescan. A database advisory lock prevents competing importers.
+- The reader uses consistent scans. `EASYCLA_IMPORT_ON_DEMAND_RCU` targets 256 read units per second by default (range 1 to 1024). Start low and check CloudWatch read throttles and application latency before increasing it. The reader paces pages by consumed capacity, allowing for time already spent processing them. A single page can burst. Provisioned tables stay at half their read capacity or 256 units, whichever is lower.
+- `--clean` is destructive. It truncates the service tables after checking sources, account lookups and project mappings, resets import checkpoints and issues, and requires a complete import. A failure after truncation leaves a partial database. Resume without `--clean`. Ordinary reruns refresh existing keys. Use a final clean load with the legacy writers stopped to account for deleted source rows. DynamoDB scans do not provide a multi-table snapshot.
 
-In this order, parents before children; `--tables` takes these names.
+## Plan the write freeze
+
+LF account reads are limited to one per second. Allow at least 11 hours for 40,000 distinct usernames, plus manager checks and table scans. Fresh verification is the default. If the migration owner accepts a limited age for signer decisions, do the slow part before the freeze in the same private target database.
+
+```sh
+make migrate
+make import ARGS="--prepare-users --user-check-ttl=24h"
+```
+
+Preparation writes only import bookkeeping. Check the completed `users:checks` report. The optional cache holds the source user ID, a fingerprint of the matching inputs, a decision and its time. No account profiles are stored. Repeat the command to resume. Entries are reusable only with identical evidence and a matching stage, within the requested age (1 second to 24 hours). Changed, new or expired evidence requires a live lookup. Managers and requesters are checked in the current run. A lookup error stops the run.
+
+After stopping all legacy writers and confirming the target can be emptied, run the clean load and a replay. Omit the TTL to check every signer afresh. Watch the clock if reusing the checks, since the oldest may expire before the replay.
+
+```sh
+make import-clean ARGS="--user-check-ttl=24h"
+make import ARGS="--user-check-ttl=24h"
+```
+
+## Check the result
+
+Check the final JSON log entry and the latest complete report. Each pass counts accepted source rows, exclusions and warnings separately from actual inserted, updated and deleted rows in each destination. A source may write multiple children. The two signature passes account for the opposite kind as `other_pass`. Replaying unchanged data should give zero service-table mutations. Run history and diagnostics still advance.
+
+```sql
+SELECT status, started_on, finished_on, jsonb_pretty(report)
+FROM easycla.import_runs ORDER BY started_on DESC LIMIT 1;
+
+SELECT source_table, warning, reason, count(*)
+FROM easycla.import_quarantine
+GROUP BY source_table, warning, reason ORDER BY 1, 2, 3;
+```
+
+Warnings describe optional data that could not be carried over. Exclusions have a source ID and reason, including unsigned rows and duplicate winners. Inspect details only in the restricted database. A signature added or changed after selection is reported separately. Rerun after writes stop and resolve all such rows before switching. A full pass clears old issues for that pass. A clean run records the new writes separately from its initial truncation.
+
+## Passes
 
 | Pass | Source table | Writes |
 |---|---|---|
@@ -34,7 +64,7 @@ In this order, parents before children; `--tables` takes these names.
 | `users` | `users` | `users`, `user_identities`, `user_emails` |
 | `companies` | `companies` | `signing_entities` (`b2b_org_uid` only for an 18-character Account id) |
 | `signatures:ccla` | `signatures` (type `ccla`, signed) | `cclas`, `ccla_managers` (from `signature_acl`), the approval lists inside the row as active `approval_list_entries` |
-| `approvals` | `approvals` | `approval_list_entries` (own id and dates; active only when the CCLA's list carries the value) |
+| `approvals` | `approvals` | `approval_list_entries` (own id and dates, active only when the CCLA's list carries the value) |
 | `signatures:user` | `signatures` (types `cla`, `ecla`, signed) | `signatures` (`icla`, or `acknowledgement` under the company's approved CCLA) |
 | `cla-manager-requests` | `cla-manager-requests` | `ccla_manager_requests` |
 | `repositories` | `repositories` | `repositories` |
@@ -43,13 +73,31 @@ In this order, parents before children; `--tables` takes these names.
 | `gerrit-instances` | `gerrit-instances` | `gerrit_instances` |
 | `events` | `events` | `activity_events` (legacy ids in `legacy`) |
 
-The mapping of every attribute, and the rules behind it, are in [docs/rewrite/04-data-design.md](../docs/rewrite/04-data-design.md). Rules the import applies: `signed_on` is the stored one, then DocuSign's (Pacific time when it has no zone), then the creation time; the envelope id comes from the stored DocuSign answer when the row has one; `signed_via` and the signer's GitHub id come from the `github:`/`gitlab:` entries of `signature_acl` first; an unsigned row whose DocuSign answer says Completed is quarantined, other unsigned rows are skipped quietly.
+## Selection and cutover
 
-### Not done yet
+The [inventory](../docs/rewrite/03-data-inventory.md) and [mapping](../docs/rewrite/04-data-design.md) describe the source quirks and decisions.
 
-- The v2 project uid (`project_uid`, `foundation_project_uid`) is not looked up: the legacy Salesforce ids carry the rows until the mapping lookup is wired.
-- Usernames are imported as stored (`users.username`, `ccla_managers`, `requester_username`); the auth-service check of the design (03, open point 6, and the CLA Manager rule) comes later and a later run applies it.
-- Of a CCLA signed twice the row scanned first is kept and the other is quarantined (`signed twice`); the rule that prefers the row with the approval list is not applied yet.
-- Of repeated approval entries the one scanned first is kept (`repeated entry`), not the oldest.
-- The signed PDFs are not copied; `signed_document_key` holds today's key.
-- The sanction status of a company is imported as stored.
+- The importer reads narrow projections first. It keeps referenced users and checks stored LF usernames with `lfx.auth-service.user_account.read`. A verified email or a matching GitHub login backed by a source account ID must agree. Auth-service returns the linked GitHub handle only. The numeric ID comes from the source and stays unproven. The importer never searches by email. Verified duplicates merge into the oldest user. The PDF key uses the original user ID. Imported identities remain unproven. Managers and requesters require an exact LF account.
+- A CCLA with an approval list wins over one without, then the later signing wins. The CCLA list controls active approvals. The oldest matching active entry supplies the source ID and dates. Removed entries stay historical. A contributor's own acknowledgement wins over an automatic one, then the oldest wins. Stable IDs break ties.
+- Project SFIDs resolve through `lfx.lookup_v1_mapping` and `lfx.projects-api.get_slug`. Missing mappings keep the legacy ID and produce a warning. A lookup failure stops the job. The GitLab OAuth field is excluded from scans. The raw DocuSign answer supplies the envelope ID and completed-status check and is discarded.
+
+## Run the one-off Job
+
+The import workflow tests PRs against PostgreSQL 17 and publishes the image on pushes to `main`. The optional Helm Job is disabled by default. It requires the `easycla-backend` namespace, `lfx-easycla-backend` service account with IRSA, the `lfx-easycla-backend-secrets` ExternalSecret target and image pull access. Its migration init container uses the RDS host, port, dbname, username and password. Only the DynamoDB client assumes the legacy reader role. IRSA's `AWS_ROLE_ARN` stays unchanged.
+
+Use a unique release name for each run. Check the cluster, reader role, NATS endpoint and database belong to the same stage. Supply the published image digest and the stage's reader ARN. Rehearse on dev first.
+
+```sh
+helm install "$RELEASE" charts/easycla-import --kube-context lfx-dev -n easycla-backend \
+  --set enabled=true --set-string image.digest="$DIGEST" --set-string readerRoleArn="$READER_ARN"
+kubectl --context lfx-dev -n easycla-backend logs -f "job/$RELEASE-import" -c import
+kubectl --context lfx-dev -n easycla-backend wait --for=condition=complete --timeout=4h "job/$RELEASE-import"
+```
+
+The chart supports `stage=dev` (4 hour deadline) and `stage=prod` (24 hours). Use `mode=prepare-users,userCheckHours=24` for prechecks. Only `mode=clean` truncates data. The default `mode=import` resumes and upserts. Set `userCheckHours` explicitly on each Job that can reuse signer checks and `onDemandReadUnits` to adjust the scan pace. The chart installs no scheduled Jobs. Do not include an enabled Job in continuous deployment.
+
+Keep publication disabled until the platform team agrees on the rate. [#7658](https://github.com/linuxfoundation/lfx-self-serve/issues/7658) owns reconciliation checks and [#7659](https://github.com/linuxfoundation/lfx-self-serve/issues/7659) owns PDF transfer. The service reconcile worker must publish through its throttled outbox. The switch must set `easycla.import_control.cutover_on` on its single row **before** enabling service writes, then remove the cross-account grants. The importer checks this marker before starting and in each write transaction.
+
+## Tests
+
+`make test` runs the race-enabled Go suite. Set `TEST_DATABASE_DSN` to a disposable, empty database named `easycla_test` to include migrations, writes, interruption, replay and cutover checks. The integration test removes its own schema when it finishes.

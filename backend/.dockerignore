@@ -1,0 +1,11 @@
+# Copyright The Linux Foundation and each contributor to LFX.
+# SPDX-License-Identifier: MIT
+
+**
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!db/migrations/
+**/*.secret
+**/*_test.go
