@@ -150,8 +150,10 @@ Each of the three object types has its own root path, named after the type. Rout
 | Routes | Guard at the gateway |
 |---|---|
 | `GET /cla_groups/{uid}` and its CLA documents | None. Public fields only |
-| `POST /cla_groups` | `writer_guard` on the `project` named in the request |
+| `POST /cla_groups` | `writer_guard` on the `project` named in the request, and `member` on `team:lf-staff` |
+| The exports of a CLA Group: signature lists and activity as CSV, signed PDFs in bulk | `auditor` on `cla_group:{uid}`, and `member` on `team:lf-staff` |
 | Other routes under `/cla_groups/{uid}` | `writer`, `maintainer` or `auditor` on `cla_group:{uid}` |
+| The activity of every CLA Group of a foundation, in one paged list | `auditor_guard` on the foundation's `project` |
 | Connect, change or remove a GitHub organization or a GitLab group | Open. Proposed: `writer_guard` on the foundation's `project` (see Authorization model) |
 | Routes under `/cclas/{uid}` | `manager`, `auditor` or `first_manager_guard` on `ccla:{uid}` |
 | Routes under `/cla_signatures/{uid}` | `writer`, `auditor` or `signer` on `cla_signature:{uid}` |
@@ -163,15 +165,22 @@ Each of the three object types has its own root path, named after the type. Rout
 
 Every guard checks one relation on one object. A route that needs two conditions has two checks at the gateway. The service makes no allow-or-deny decision about an object.
 
+LF staff is such a second condition: membership of the platform team `team:lf-staff`, checked after the relation on the object. As today, it limits creating a CLA Group and the exports. One limit of today is not decided: in the Project Lens only LF staff download a single signed PDF, while the signer and the company read their own documents without it. Whether that limit stays is with the product owner. If it stays, that download needs a relation of its own, because one route has one rule and the same file is read from all three sides.
+
 One route under `/cclas/{uid}` names the first CLA Manager of a CCLA that has none. It is guarded by `first_manager_guard`. The service answers 409 when the CCLA already has a CLA Manager: that is a rule about the state of the CCLA, not about the caller.
 
 The service reads the principal from the gateway JWT in three cases only:
 
 - **The caller's own routes (`/cla/me`).** They hold the caller's contributor record, the caller's linked accounts, what the caller still needs for one CLA Group, and the caller's signing requests. They never return or change a CLA Group, a CCLA or a signature.
 - **Requests on behalf of the caller.** A signing request, a request to become a CLA Manager and a request for approval record the caller as the requester. The caller needs no relation to ask. What is created gives the caller no permission until someone with the permission acts on it.
-- **The activity log.** Every change to a CLA Group, a CCLA or a signature records who made it. The principal is used only to write that entry. Whether the change is allowed was decided by the guard.
+- **The activity log.** Every change to a CLA Group, a CCLA or a signature records who made it. The principal is used only to write that entry. Whether the change is allowed was decided by the guard. Every entry names its CLA Group, and the company when the change belongs to a CCLA or an acknowledgement, so the activity of a CLA Group, of a CCLA and of a foundation all show it.
+
+An impersonated session is read-only. When LF staff view Self Serve as another user, the access token is issued for that user and carries the `act` claim with the staff member (token exchange, RFC 8693). Reads run as that user, so support sees what the user sees. No write is accepted with such a token: the activity log would record the wrong person. Today Self Serve refuses every CLA write during impersonation, as it does for the other products. Proposed: the gateway refuses a token with `act` on every write route of the service, so the rule does not depend on each route of the UI. The gateway JWT carries only the principal today, so this is a platform change, and it is open for the architects. Until it exists, the refusal in Self Serve is the control.
 
 Collections are not served by the service. The CLA Groups, CCLAs and signatures a caller may see come from the query service, My CLAs included.
+
+- **Ids.** A CLA Group, a CCLA and a signature keep the ids they have today, and a signing entity keeps today's company id. A project is named by its v2 project uid and a company by its `b2b_org` uid. No route takes a Salesforce project id.
+- **Refusals.** A refusal that a client must tell apart, such as a sanctioned company or a nominated CLA Manager without an LF account, has a stable code in the error body. The codes are part of the API design and are fixed before Self Serve builds against them.
 
 ### Public routes
 
@@ -236,7 +245,9 @@ sequenceDiagram
 - **Linking.** The account is stored by GitHub's numeric account id, on the contributor record of the principal in the gateway JWT. The service never accepts an account id or a username from the request. An account that is already on another LF user's record is refused and nothing changes.
 - **GitLab** works the same way, with the application secret of EasyCLA's GitLab application and the `read_user` scope.
 
-An account linked to the LF account in the user's profile counts as proven too. The service reads those accounts from the auth service.
+An account linked to the LF account in the user's profile counts as proven too: linking it was a login with that account. The service reads those accounts from the auth service.
+
+Open with the owners of the auth service: today it returns only the login name of a linked GitHub account, and nothing for GitLab. The service binds a signature to the account id, which stays the same when an account is renamed. If the auth service returns the account id of a linked GitHub or GitLab account, and the account's verified e-mail addresses (the check uses them for commits that are not tied to an account), the login client of EasyCLA and the exchange above are not needed: Self Serve sends the person to link the account in the profile, and there is one linking flow, not two. Until that is settled, the flow above stays in the design.
 
 ### Sessions and tokens
 
@@ -330,7 +341,8 @@ A connected GitHub organization or GitLab group does not live inside one CLA Gro
 | `lf-executive`, `lf-admin`, `lf-operations` | The platform's staff teams on the project: Manage gives `writer`, View gives `auditor` |
 | `viewer` | The View role on the project, so `auditor` |
 | `cla-manager`, for a company and a project | `manager` on the company's `ccla` for that CLA Group |
-| `cla-manager-designee` | No relation. It is the person who started a CCLA signing request |
+| `cla-manager-designee` | No relation. It is the person who started a CCLA signing request. Starting one needs only an LF login (see Signing with DocuSign) |
+| `lf-staff` | Membership of `team:lf-staff`, a second check at the gateway on the routes that are for LF staff only |
 | `cla-signatory` | No relation. The signatory signs in DocuSign and needs no LFX permission |
 | `company-admin`, `contact` | Not EasyCLA's. They are roles on the company, held on `b2b_org` by the member service. As today, people who can view the company read its CCLAs, and people who can edit it can name the first CLA Manager of a CCLA that has none |
 | CLA Maintainer (new) | `maintainer` on one `cla_group`. It never reaches another group |
@@ -363,6 +375,8 @@ fga-sync cannot write this tuple today: `update_access` replaces the full state 
 | `cla_group` | Everyone (`public`) | Public fields only |
 | `ccla` | `auditor` on `ccla:{uid}` | The same relation guards `GET /cclas/{uid}` |
 | `cla_signature` | `auditor` on `cla_signature:{uid}` | Holds a name and an e-mail address. My CLAs is the same records, narrowed to the caller's direct `signer` grant |
+
+The record of an acknowledgement says whether it still counts: its CCLA is approved and an approval list still names the person. When a CCLA or its approval list changes, the acknowledgements under it are indexed again, so My CLAs shows the new state.
 
 ## Flows
 
@@ -470,7 +484,7 @@ sequenceDiagram
 - **The signed PDF.** The transaction that creates the signature or the CCLA marks its PDF as pending. The refresh job downloads each pending PDF from DocuSign and stores it, and tries again until the file is in the bucket, also when the request was completed long ago. A signature is valid from the moment it is created. Until its PDF is stored, the download route answers that the document is not ready yet.
 - **Forward only.** An envelope moves from sent to completed, declined or voided. A request that is completed is never changed by a later status.
 - **Limits.** Each caller can start a limited number of signing requests in a period. An open envelope is used again, and none is created when the same agreement is already signed: the person's ICLA, or that signing entity's CCLA, for that CLA Group. So a caller cannot create envelopes without end.
-- **A new CCLA.** The person who started the request becomes the first CLA Manager, in the same transaction that creates the CCLA. Until then the request gives no permission.
+- **A new CCLA.** Any signed-in user can start the request, for a company that is a `b2b_org`. The sanctions check on the company and the limits above apply. Today's designee role is not carried over: a person takes it by asking, so it says who asked, not that the person speaks for the company. The control is the signatory: nothing exists until the company's signatory has signed, and the standard CLA texts name the first CLA Manager in the document that is signed. The person who started the request becomes the first CLA Manager, in the same transaction that creates the CCLA. Until then the request gives no permission. No role is handed to anyone else: a person who should be the first CLA Manager starts the request, or is added as a CLA Manager after the CCLA is signed.
 
 ### Acknowledgements
 
@@ -507,7 +521,7 @@ sequenceDiagram
 - **Safe to run again.** A row keeps the id it has today. A row without an id gets one computed from its natural key. A second run writes the same rows with the same ids.
 - **Rows removed in today's system.** The last import, the one the switch depends on, loads into emptied tables. So a row that was removed in DynamoDB after an earlier run is not carried over, and neither is the test data the new service wrote before the switch. The record of published objects is kept. After the last import the reconcile job sends a delete for every published object that has no row any more, so OpenFGA and the search index match Postgres. A PDF in the bucket that no row refers to is removed.
 - **One writer at a time.** Until the switch, the import job is the only writer of imported data in Postgres, so an import can never overwrite a newer value. The last import runs after every writer of today's system is stopped, so it cannot miss a change. After the switch the import job cannot run: it checks a marker that the switch sets.
-- **Open envelopes.** A signing that is not finished is not carried over. After signing is stopped and before the last import, every DocuSign envelope of today's system that is still open is voided, so none can be signed later with no system to record it. The person starts again in the new service.
+- **Open envelopes.** A signing that is not finished is not carried over. After signing is stopped and before the other writers are, DocuSign is asked for the status of every envelope that today's system shows as unfinished. One that was completed is recorded by today's system first, so the last import carries it. Every other one is voided, so none can be signed later with no system to record it. The person starts again in the new service.
 - **Legacy ids.** A Salesforce project id is used only to find the v2 project uid. It is kept in a `legacy_` column for the import and never appears in the API.
 - **Permissions and search.** The types are in the platform's model before the first import. After an import, the reconcile job publishes the relations and index records of the imported rows.
 
@@ -519,7 +533,7 @@ sequenceDiagram
 | Self Serve | Calls today's API | A feature flag moves its CLA calls to the gateway | Calls the gateway |
 | GitHub App webhooks | Sent to today's system. A second GitHub App, installed only on a test organization, sends to the new service | The webhook address of the App is changed | Sent to the new service |
 | GitLab webhooks | Sent to today's system | A job changes the address of each existing hook | Sent to the new service |
-| DocuSign callbacks | Sent to today's system | Every envelope that is still open is voided before the last import. New envelopes carry the new address | Sent to the new service. No envelope of today's system is open any more, so nothing is forwarded |
+| DocuSign callbacks | Sent to today's system | Every unfinished envelope is checked at DocuSign before the last import: a completed one is recorded, the others are voided. New envelopes carry the new address | Sent to the new service. No envelope of today's system is open any more, so nothing is forwarded |
 | Gerrit login check | Calls today's API | The Auth0 action is released with the new address | Calls the gateway |
 | Links in old pull requests and e-mails | Open today's pages | | Today's hosts redirect browsers to Self Serve |
 
@@ -552,7 +566,7 @@ After the switch the new service catches up on what happened during the window. 
 Why the service keeps contributor records: the check on a pull request must decide, with no user present, whether a commit author is covered. The author is known only by a GitHub or GitLab account id or by an e-mail address. So the service keeps, for each person who signed, started to sign or got an automatic acknowledgement, the proven accounts and the e-mail addresses. It is not a user profile. Names and other profile data come from the auth service when they are shown.
 
 - **Not stored:** LF access, ID or refresh tokens; GitHub and GitLab user tokens from a login; webhook secrets, provider keys and client secrets (they are in the secret store).
-- **User key.** The LF username, which is the principal in the gateway JWT. A contributor imported without one gets it when they next prove their GitHub or GitLab account.
+- **User key.** The LF username, which is the principal in the gateway JWT. A contributor imported without one gets it on a call to `/cla/me`: the service attaches the caller's username to an imported record that carries one of the caller's proven GitHub or GitLab accounts. A record with no account, only an e-mail address or a login name from an approval list entry, is attached when the caller's LF account holds that address as verified, or a proven account has that login name. A record that has an account is never attached by an e-mail address: the username makes the record, with the accounts on it, the person's own, and an address does not prove an account. Self Serve calls `/cla/me` when a person opens My CLAs. The records appear in the list once the `signer` grant is applied, shortly after.
 - **Deletion.** A signature is never deleted through the API. It can be invalidated, with a reason, and stays as a record. Removing a CLA Manager, a CLA Maintainer, an approval list entry or a repository removes its relations and its index record.
 - **Backfill.** The import, once. Relations and index records are rebuilt by the reconcile job.
 - **Provisioning.** The database is on the platform's shared Postgres instance, with common platform backup and retention. The database, the bucket and the IAM roles are provisioned with the platform's infrastructure code.
