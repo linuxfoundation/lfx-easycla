@@ -3,11 +3,13 @@
 
 // Command import copies today's EasyCLA tables (DynamoDB, read only) into the easycla schema.
 //
-//	import [--stage dev] [--tables projects,users] [--clean] [--dry-run] [--limit N]
+//	import [--stage dev] [--tables projects,users] [--limit N] [--dry-run]
+//	import [--stage dev] [--clean] [--user-check-ttl 24h]
+//	import --prepare-users --user-check-ttl 24h [--stage dev]
 //
-// Postgres comes from DATABASE_DSN or the DB_* variables; AWS from the standard environment
-// (AWS_PROFILE, SSO, role or keys); the stage from --stage or EASYCLA_STAGE. No value is read
-// from a file of this repository.
+// Set the source with --stage or EASYCLA_STAGE and the standard AWS environment.
+// A live run requires NATS_URL and either DATABASE_DSN or the DB_* variables.
+// The command reads no configuration files from this repository.
 package main
 
 import (
