@@ -45,10 +45,10 @@ erDiagram
 | Table | What one row is | Filled from |
 |---|---|---|
 | `cla_groups` | A CLA Group | `projects` |
-| `cla_group_documents` | One document of a CLA Group; a template applied again adds one with the same version, the newest is current | the two document lists inside a `projects` row |
+| `cla_group_documents` | One document of a CLA Group; a template applied again adds one with the same version, the newest is current; its id is a `uuid5` of group, type, version and creation date | the two document lists inside a `projects` row |
 | `cla_group_projects` | A project of a CLA Group | `projects-cla-groups` |
 | `cla_group_maintainers` | A CLA Maintainer of a CLA Group | new in M5 |
-| `github_organizations` | A connected GitHub organization, listed by its foundation; each repository carries its CLA Group | `github-orgs` |
+| `github_organizations` | A connected GitHub organization, listed by its foundation (`foundation_project_uid`); each repository carries its CLA Group | `github-orgs` |
 | `gitlab_groups` | A connected GitLab group | `gitlab-orgs` |
 | `gerrit_instances` | A Gerrit server of a CLA Group | `gerrit-instances` |
 | `repositories` | A GitHub or GitLab repository | `repositories` |
@@ -115,7 +115,7 @@ A relational schema could demand more than DynamoDB did. These counts decide whi
 
 ## Field mapping
 
-All 246 attributes of the twelve imported tables: 175 are imported, 71 are not. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
+All 246 attributes of the twelve imported tables: 177 are imported, 69 are not. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
 
 ### `signatures`
 
@@ -270,6 +270,7 @@ Fields of one entry of `project_individual_documents` or `project_corporate_docu
 | `document_minor_version` | `cla_group_documents`: `minor_version` |  |
 | `document_name` | `cla_group_documents`: `name` |  |
 | `document_content_type` | `cla_group_documents`: `content_type` |  |
+| `(the entry has no id)` | `cla_group_documents`: `id` | a `uuid5` of the CLA Group, the type, the version and `document_creation_date`: the 194 production documents get 194 ids (164 without the date) |
 | `document_file_id` | `cla_group_documents`: `file_id` |  |
 | `document_s3_url` | `cla_group_documents`: `storage_key` | the object key; the bucket is configuration |
 | `document_author_name` | `cla_group_documents`: `author_name` |  |
@@ -343,13 +344,13 @@ Not imported:
 
 ### `github-orgs`
 
-119 rows, 15 attributes: 12 imported, 3 not.
+119 rows, 15 attributes: 13 imported, 2 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
 | `organization_name` | `github_organizations`: `name`, `id` | `id` is a `uuid5` of the name in lower case |
 | `organization_installation_id` | `github_organizations`: `installation_id` |  |
-| `project_sfid` | `github_organizations`: `legacy_project_sfid`, `project_uid` | the foundation; the v2 project uid is looked up. An organization carries no CLA Group: each repository has its own (4 organizations have enabled repositories in several CLA Groups, one in 13) |
+| `project_sfid` | `github_organizations`: `legacy_project_sfid`, `project_uid` | the project the organization was connected under; the v2 project uid is looked up. An organization carries no CLA Group: each repository has its own (4 organizations have enabled repositories in several CLA Groups, one in 13) |
 | `enabled` | `github_organizations`: `enabled` |  |
 | `auto_enabled` | `github_organizations`: `auto_enabled` |  |
 | `auto_enabled_cla_group_id` | `github_organizations`: `auto_enabled_cla_group_id` | an empty string is no value |
@@ -359,18 +360,18 @@ Not imported:
 | `note` | `github_organizations`: `note` | trimmed |
 | `date_created` | `github_organizations`: `created_on` |  |
 | `date_modified` | `github_organizations`: `updated_on` |  |
+| `organization_sfid` | `github_organizations`: `legacy_foundation_sfid`, `foundation_project_uid` | the foundation the organization is listed under; differs from `project_sfid` on 50 of the 117 rows; the v2 project uid is looked up |
 
 Not imported:
 
 | Attribute | Why |
 |---|---|
-| `organization_sfid` | The foundation; it follows from the project |
 | `organization_name_lower` | Index attribute, exists only for DynamoDB queries |
 | `version` | `v1` / `v2` marker of the old API generations |
 
 ### `gitlab-orgs`
 
-5 rows, 19 attributes: 13 imported, 6 not.
+5 rows, 19 attributes: 14 imported, 5 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
@@ -387,6 +388,7 @@ Not imported:
 | `note` | `gitlab_groups`: `note` |  |
 | `date_created` | `gitlab_groups`: `created_on` |  |
 | `date_modified` | `gitlab_groups`: `updated_on` |  |
+| `organization_sfid` | `gitlab_groups`: `legacy_foundation_sfid`, `foundation_project_uid` | the foundation the group is listed under; differs from `project_sfid` on all 5 rows; the v2 project uid is looked up |
 
 Not imported:
 
@@ -395,7 +397,6 @@ Not imported:
 | `auth_info` | The group's OAuth token: a secret, not a plain column (open point 2) |
 | `auth_expiry_time` | Belongs to the token |
 | `auth_state` | One-time value of the OAuth step |
-| `organization_sfid` | The foundation; it follows from the project |
 | `organization_name_lower` | Index attribute, exists only for DynamoDB queries |
 | `version` | `v1` / `v2` marker of the old API generations |
 

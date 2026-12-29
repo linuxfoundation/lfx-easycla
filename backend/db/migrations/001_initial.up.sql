@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS github_organizations (
   installation_id           BIGINT,
   project_uid               UUID,
   legacy_project_sfid       TEXT,
+  foundation_project_uid    UUID,
+  legacy_foundation_sfid    TEXT,
   enabled                   BOOLEAN      NOT NULL DEFAULT true,
   auto_enabled              BOOLEAN      NOT NULL DEFAULT false,
   auto_enabled_cla_group_id UUID         REFERENCES cla_groups(id) ON DELETE SET NULL,
@@ -139,6 +141,8 @@ CREATE TABLE IF NOT EXISTS gitlab_groups (
   url                       TEXT,
   project_uid               UUID,
   legacy_project_sfid       TEXT,
+  foundation_project_uid    UUID,
+  legacy_foundation_sfid    TEXT,
   enabled                   BOOLEAN      NOT NULL DEFAULT true,
   auto_enabled              BOOLEAN      NOT NULL DEFAULT false,
   auto_enabled_cla_group_id UUID         REFERENCES cla_groups(id) ON DELETE SET NULL,
@@ -478,6 +482,8 @@ CREATE INDEX IF NOT EXISTS idx_cla_group_documents_group  ON cla_group_documents
 
 -- Repositories: the PR check starts from the provider's repository id
 CREATE UNIQUE INDEX IF NOT EXISTS uq_github_organizations_name ON github_organizations(lower(name));
+CREATE INDEX IF NOT EXISTS idx_github_organizations_foundation ON github_organizations(foundation_project_uid) WHERE foundation_project_uid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_gitlab_groups_foundation    ON gitlab_groups(foundation_project_uid) WHERE foundation_project_uid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_github_organizations_installation ON github_organizations(installation_id) WHERE installation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_gerrit_instances_group       ON gerrit_instances(cla_group_id);
 CREATE INDEX IF NOT EXISTS idx_repositories_external        ON repositories(provider, external_id) WHERE external_id IS NOT NULL;
@@ -507,6 +513,8 @@ CREATE INDEX IF NOT EXISTS idx_signatures_group_user        ON signatures(cla_gr
 CREATE INDEX IF NOT EXISTS idx_signatures_user              ON signatures(user_id);
 CREATE INDEX IF NOT EXISTS idx_signatures_ccla              ON signatures(ccla_id) WHERE ccla_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_signatures_envelope          ON signatures(docusign_envelope_id) WHERE docusign_envelope_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_signatures_request ON signatures(signing_request_id) WHERE signing_request_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cclas_request      ON cclas(signing_request_id) WHERE signing_request_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_signing_requests_open ON signing_requests(cla_group_id, user_id, kind, COALESCE(signing_entity_id, '00000000-0000-0000-0000-000000000000')) WHERE status = 'open';
 
 -- Activity: read per CLA Group, and per signing entity within a CLA Group, newest first
