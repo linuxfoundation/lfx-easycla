@@ -169,6 +169,9 @@ func convertCCLA(_ context.Context, b *batch, it dynamo.Item) error {
 		c.createdApprox, c.note, c.createdOn, c.updatedOn)
 
 	usernames, _, _ := aclEntries(it)
+	if usernames == nil {
+		usernames = []string{} // an empty array, not NULL: the DELETE must remove every manager then
+	}
 	b.exec(`DELETE FROM ccla_managers WHERE ccla_id = $1 AND username <> ALL($2::text[])`, c.id, usernames)
 	for _, u := range usernames {
 		b.exec(`INSERT INTO ccla_managers (ccla_id, username) SELECT $1::uuid, $2::text WHERE EXISTS (SELECT 1 FROM cclas WHERE id = $1::uuid)
@@ -226,6 +229,10 @@ func convertUserSignature(_ context.Context, b *batch, it dynamo.Item) error {
 	target := "icla"
 	if kind == "ecla" || companyID != "" {
 		target = "acknowledgement"
+	}
+	if target == "acknowledgement" && companyID == "" {
+		b.skip(c.id, "acknowledgement without a company", kind)
+		return nil
 	}
 	usernames, githubACL, gitlabACL := aclEntries(it)
 	_ = usernames

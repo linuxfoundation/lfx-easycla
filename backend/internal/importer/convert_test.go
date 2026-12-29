@@ -200,3 +200,166 @@ func TestDocumentsWithoutDateKeepDistinctIDs(t *testing.T) {
 		t.Errorf("err=%v writes=%d quarantine=%d", err, len(b.writes), len(b.quarantine))
 	}
 }
+
+func TestConvertCCLAWritesManagersAndLists(t *testing.T) {
+	it := dynamo.Item{
+		"signature_id": s("cc1aaaaa-0000-4000-8000-000000000001"), "signature_type": s("ccla"), "signature_reference_type": s("company"),
+		"signature_reference_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "signature_project_id": s("11111111-1111-4111-8111-111111111111"),
+		"signature_signed": &types.AttributeValueMemberBOOL{Value: true}, "signature_approved": &types.AttributeValueMemberBOOL{Value: true},
+		"signature_acl":   &types.AttributeValueMemberSS{Value: []string{"alice", "github:1001", "bob"}},
+		"email_whitelist": &types.AttributeValueMemberSS{Value: []string{"Dev@Example.org"}}, "domain_whitelist": &types.AttributeValueMemberL{Value: []types.AttributeValue{s("example.org")}},
+		"user_docusign_raw_xml": s("<x><EnvelopeID>ABC-123</EnvelopeID></x>"), "signature_envelope_id": s("other"),
+		"user_docusign_date_signed": s("2024-01-10T09:00:00"), "signing_entity_name": s("Example Inc."),
+	}
+	b := newBatch("dev/signatures:ccla")
+	if err := convertCCLA(context.Background(), b, it); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.quarantine) != 0 {
+		t.Fatalf("quarantine = %+v", b.quarantine)
+	}
+	ccla := b.writes[0]
+	if ccla.probe == "" || ccla.args[9] != "abc-123" || ccla.args[6] != "Example Inc." {
+		t.Errorf("ccla write: probe=%v envelope=%v name=%v", ccla.probe != "", ccla.args[9], ccla.args[6])
+	}
+	if signed, ok := ccla.args[5].(time.Time); !ok || signed.Hour() != 17 {
+		t.Errorf("signed_on must be the DocuSign time read as Pacific, got %v", ccla.args[5])
+	}
+	var managers, listUpdates, listInserts, closes int
+	for _, w := range b.writes[1:] {
+		switch {
+		case strings.HasPrefix(w.sql, "INSERT INTO ccla_managers"):
+			managers++
+		case strings.HasPrefix(w.sql, "UPDATE approval_list_entries SET active = true"):
+			listUpdates++
+		case strings.HasPrefix(w.sql, "INSERT INTO approval_list_entries"):
+			listInserts++
+			if w.args[2] != strings.ToLower(w.args[2].(string)) {
+				t.Errorf("list value not lower case: %v", w.args[2])
+			}
+		case strings.HasPrefix(w.sql, "UPDATE approval_list_entries SET active = false"):
+			closes++
+		}
+	}
+	if managers != 2 || listUpdates != 2 || listInserts != 2 || closes != 1 {
+		t.Errorf("managers=%d updates=%d inserts=%d closes=%d", managers, listUpdates, listInserts, closes)
+	}
+	// an empty ACL must send an empty array to the DELETE, never NULL
+	delete(it, "signature_acl")
+	b = newBatch("dev/signatures:ccla")
+	_ = convertCCLA(context.Background(), b, it)
+	for _, w := range b.writes {
+		if strings.HasPrefix(w.sql, "DELETE FROM ccla_managers") {
+			if arr, ok := w.args[1].([]string); !ok || arr == nil {
+				t.Errorf("DELETE argument must be an empty array, got %#v", w.args[1])
+			}
+		}
+	}
+}
+
+func TestConvertUserSignatureKindsAndFallbacks(t *testing.T) {
+	base := func() dynamo.Item {
+		return dynamo.Item{
+			"signature_id": s("51000000-0000-4000-8000-000000000001"), "signature_type": s("cla"),
+			"signature_reference_id": s("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), "signature_project_id": s("11111111-1111-4111-8111-111111111111"),
+			"signature_signed": &types.AttributeValueMemberBOOL{Value: true}, "signature_approved": &types.AttributeValueMemberBOOL{Value: true},
+			"signature_acl": &types.AttributeValueMemberSS{Value: []string{"github:4242"}}, "signature_return_url_type": s("Gerrit"),
+			"date_created": s("2024-01-01T00:00:00Z"), "user_email": s("Alice@Example.org"),
+		}
+	}
+	run := func(it dynamo.Item) *batch {
+		b := newBatch("dev/signatures:user")
+		if err := convertUserSignature(context.Background(), b, it); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	b := run(base())
+	w := b.writes[0]
+	if w.args[1] != "icla" || w.args[3] != nil || w.args[8] != "github" || w.args[17] != int64(4242) || w.args[16] != "alice@example.org" {
+		t.Errorf("icla args: kind=%v ccla=%v via=%v github=%v email=%v", w.args[1], w.args[3], w.args[8], w.args[17], w.args[16])
+	}
+	if signed, ok := w.args[7].(time.Time); !ok || signed.Year() != 2024 {
+		t.Errorf("signed_on falls back to the creation time, got %v", w.args[7])
+	}
+	it := base()
+	it["signature_user_ccla_company_id"] = s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+	if w := run(it).writes[0]; w.args[1] != "acknowledgement" || w.args[3] != "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" {
+		t.Errorf("acknowledgement args: %v %v", w.args[1], w.args[3])
+	}
+	it = base()
+	it["signature_type"] = s("ecla")
+	if b := run(it); len(b.writes) != 0 || len(b.quarantine) != 1 || b.quarantine[0].reason != "acknowledgement without a company" {
+		t.Errorf("ecla without a company: writes=%d quarantine=%+v", len(b.writes), b.quarantine)
+	}
+	it = base()
+	it["signature_signed"] = &types.AttributeValueMemberBOOL{Value: false}
+	it["user_docusign_raw_xml"] = s("<Status>Completed</Status>")
+	if b := run(it); len(b.writes) != 0 || len(b.quarantine) != 1 {
+		t.Errorf("unsigned but completed: writes=%d quarantine=%+v", len(b.writes), b.quarantine)
+	}
+}
+
+func TestConvertApprovalCompanyEventAndOrganizations(t *testing.T) {
+	b := newBatch("dev/approvals")
+	_ = convertApproval(context.Background(), b, dynamo.Item{
+		"approval_id": s("a9900000-0000-4000-8000-000000000001"), "signature_id": s("cc1aaaaa-0000-4000-8000-000000000001"),
+		"approval_criteria": s("githubUsername"), "approval_name": s(" octocat "), "active": &types.AttributeValueMemberBOOL{Value: true},
+	})
+	if len(b.writes) != 1 || b.writes[0].args[2] != "github_username" || b.writes[0].args[3] != "octocat" || b.writes[0].probe == "" {
+		t.Errorf("approval write: %+v", b.writes)
+	}
+	b = newBatch("dev/companies")
+	_ = convertCompany(context.Background(), b, dynamo.Item{
+		"company_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "company_name": s("Example"), "company_external_id": s("0014100000Te02DAAR"),
+	})
+	if len(b.writes) != 1 || b.writes[0].args[1] != "0014100000Te02DAAR" || b.writes[0].args[3] != "Example" {
+		t.Errorf("company write: %+v", b.writes)
+	}
+	b = newBatch("dev/companies")
+	_ = convertCompany(context.Background(), b, dynamo.Item{"company_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "company_name": s("E"), "company_external_id": s("not-an-account")})
+	if b.writes[0].args[1] != nil {
+		t.Errorf("a non-Account external id must not become b2b_org_uid: %v", b.writes[0].args[1])
+	}
+	b = newBatch("dev/events")
+	_ = convertEvent(context.Background(), b, dynamo.Item{
+		"event_id": s("e0000000-0000-4000-8000-000000000001"), "event_type": s("CLAGroupCreated"), "event_time": s("2024-03-01T10:00:00Z"),
+		"event_user_id": s("not-a-uuid"), "event_project_id": s("a092M00001IV3znQAD"), "date_created": s("01-03-2024"),
+	})
+	if len(b.writes) != 1 || b.writes[0].args[3] != nil || b.writes[0].args[6] != nil || b.writes[0].args[14] == nil || b.writes[0].args[15] == nil {
+		t.Errorf("event write: %+v", b.writes)
+	}
+	if !strings.Contains(b.writes[0].args[14].(string), "a092M00001IV3znQAD") {
+		t.Errorf("legacy json must carry the Salesforce id: %v", b.writes[0].args[14])
+	}
+	b = newBatch("dev/events")
+	_ = convertEvent(context.Background(), b, dynamo.Item{"event_id": s("e0000000-0000-4000-8000-000000000002"), "event_type": s("X")})
+	if len(b.writes) != 0 || len(b.quarantine) != 1 {
+		t.Errorf("event without a time must be quarantined: %+v", b.quarantine)
+	}
+	b = newBatch("dev/github-orgs")
+	_ = convertGitHubOrg(context.Background(), b, dynamo.Item{"organization_name": s("CNCF"), "organization_installation_id": n("77"), "skip_cla": &types.AttributeValueMemberM{Value: dynamo.Item{"bot": s("dependabot")}}})
+	if len(b.writes) != 1 || b.writes[0].args[0] != derivedID("github_organizations", "cncf").String() || b.writes[0].args[2] != int64(77) || b.writes[0].args[9] == nil {
+		t.Errorf("github org write: %+v", b.writes)
+	}
+	b = newBatch("dev/gitlab-orgs")
+	_ = convertGitLabGroup(context.Background(), b, dynamo.Item{"organization_id": s("91000000-0000-4000-8000-000000000001"), "organization_name": s("g"), "external_gitlab_group_id": n("5")})
+	if len(b.writes) != 1 || b.writes[0].args[1] != int64(5) {
+		t.Errorf("gitlab group write: %+v", b.writes)
+	}
+	b = newBatch("dev/gerrit-instances")
+	_ = convertGerrit(context.Background(), b, dynamo.Item{"gerrit_id": s("92000000-0000-4000-8000-000000000001"), "project_id": s("11111111-1111-4111-8111-111111111111"), "gerrit_name": s("gerrit")})
+	if len(b.writes) != 1 || b.writes[0].ifNoRow == "" {
+		t.Errorf("gerrit write: %+v", b.writes)
+	}
+	b = newBatch("dev/repositories")
+	_ = convertRepository(context.Background(), b, dynamo.Item{"repository_id": s("93000000-0000-4000-8000-000000000001"), "repository_type": s("GitHub"), "repository_organization_name": s("o"), "repository_name": s("r"), "repository_sfdc_id": s("a092M00001IV3znQAD")})
+	if len(b.writes) != 1 || b.writes[0].args[2] != "github" || b.writes[0].args[8] != "a092M00001IV3znQAD" {
+		t.Errorf("repository write: %+v", b.writes)
+	}
+	b = newBatch("dev/cla-manager-requests")
+	_ = convertManagerRequest(context.Background(), b, dynamo.Item{"request_id": s("94000000-0000-4000-8000-000000000001"), "project_id": s("11111111-1111-4111-8111-111111111111"), "company_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "user_id": s("alice"), "status": s("Approved")})
+	if len(b.writes) != 1 || b.writes[0].args[6] != "approved" || b.writes[0].probe == "" {
+		t.Errorf("request write: %+v", b.writes)
+	}
+}
