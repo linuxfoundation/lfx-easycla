@@ -77,7 +77,7 @@ func boolean(it dynamo.Item, name string, def bool) bool {
 	return def
 }
 
-// strings returns a string set or a list of strings, trimmed, without empty values.
+// stringList returns a string set or a list of strings, trimmed, without empty values.
 func stringList(it dynamo.Item, name string) []string {
 	var out []string
 	add := func(s string) {
@@ -117,13 +117,14 @@ func maps(it dynamo.Item, name string) []dynamo.Item {
 	return out
 }
 
-// uuidStr returns the attribute when it is a UUID, "" otherwise.
+// uuidStr returns the attribute in canonical form when it is a UUID (also with braces or quotes around it), "" otherwise.
 func uuidStr(it dynamo.Item, name string) string {
-	s := str(it, name)
-	if _, err := uuid.Parse(s); err != nil {
+	s := strings.Trim(str(it, name), "'\"{} ")
+	u, err := uuid.Parse(s)
+	if err != nil {
 		return ""
 	}
-	return strings.ToLower(s)
+	return u.String()
 }
 
 // timeLayouts are the six date forms found in the inventory plus Go's default time form.
@@ -162,16 +163,6 @@ func parseTime(s string, loc *time.Location) (time.Time, bool) {
 // timeAttr reads a time attribute; ok=false when missing or unreadable.
 func timeAttr(it dynamo.Item, name string) (time.Time, bool) {
 	return parseTime(str(it, name), nil)
-}
-
-// firstTime returns the first readable time of the named attributes.
-func firstTime(it dynamo.Item, names ...string) (time.Time, bool) {
-	for _, n := range names {
-		if t, ok := timeAttr(it, n); ok {
-			return t, true
-		}
-	}
-	return time.Time{}, false
 }
 
 // validLogin rejects the values that are no account name: UUIDs and URLs.

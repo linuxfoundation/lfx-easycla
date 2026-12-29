@@ -34,11 +34,19 @@ type Options struct {
 	Limit  int      // stop each table after this many scanned rows (0 = all); for smoke tests
 }
 
-// Source describes how one DynamoDB table is imported.
+// Source describes one pass over a DynamoDB table.
 type Source struct {
-	Name    string                                                    // short table name, e.g. "projects"
+	Name    string                                                    // pass name and checkpoint key, e.g. "signatures:ccla"
+	Table   string                                                    // short table name; empty = Name
 	Targets []string                                                  // Postgres tables written, in FK order
 	Convert func(ctx context.Context, b *batch, it dynamo.Item) error // converts one item into writes
+}
+
+func (s Source) table() string {
+	if s.Table != "" {
+		return s.Table
+	}
+	return s.Name
 }
 
 // Importer holds the connections of a run.
@@ -139,11 +147,14 @@ func (im *Importer) startRun(ctx context.Context, srcs []Source) error {
 		im.opts.Stage, mode, names).Scan(&im.runID)
 }
 
-func (im *Importer) finishRun(ctx context.Context, runErr error) error {
+// finishRun records the outcome with a context of its own, so an interrupted run is closed too.
+func (im *Importer) finishRun(_ context.Context, runErr error) error {
 	status, note := "done", ""
 	if runErr != nil {
 		status, note = "failed", runErr.Error()
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	if _, err := im.pool.Exec(ctx,
 		`UPDATE import_runs SET status = $2, finished_on = NOW(), note = NULLIF($3, '') WHERE id = $1::uuid`,
 		im.runID, status, note); err != nil && runErr == nil {
@@ -182,18 +193,18 @@ func (im *Importer) clean(ctx context.Context) error {
 func (im *Importer) importSource(ctx context.Context, src Source) (Report, error) {
 	rep := Report{Table: src.Name}
 	log := im.log.With("table", src.Name)
-	count, err := im.reader.Describe(ctx, src.Name)
+	count, err := im.reader.Describe(ctx, src.table())
 	if err != nil {
 		return rep, err
 	}
-	start, err := im.loadCheckpoint(ctx, src.Name, &rep)
+	start, err := im.loadCheckpoint(ctx, im.key(src), &rep)
 	if err != nil {
 		return rep, err
 	}
 	log.Info("scan start", "approx_rows", count, "resumed", rep.Resumed, "dry_run", im.opts.DryRun)
 	errLimit := errors.New("limit reached")
-	err = im.reader.Scan(ctx, src.Name, start, func(page dynamo.Page) error {
-		b := newBatch(src.Name)
+	err = im.reader.Scan(ctx, src.table(), start, func(page dynamo.Page) error {
+		b := newBatch(im.key(src))
 		for _, it := range page.Items {
 			rep.Scanned++
 			if err := src.Convert(ctx, b, it); err != nil {
@@ -243,6 +254,10 @@ type write struct {
 	args []any
 	// when set, a statement that writes no row quarantines source id `id` with this reason
 	id, ifNoRow string
+	// when set, this query runs first and must return '' for the statement to run; any other
+	// text is the quarantine reason for source id `id`
+	probe     string
+	probeArgs []any
 }
 
 type quarantineRow struct {
@@ -258,6 +273,12 @@ func (b *batch) exec(sql string, args ...any) {
 // execOrSkip writes like exec, but a statement that touches no row (a missing parent) quarantines the source id.
 func (b *batch) execOrSkip(id, reason, sql string, args ...any) {
 	b.writes = append(b.writes, write{sql: sql, args: args, id: id, ifNoRow: reason})
+}
+
+// guarded runs probe first (a SELECT of one text); a non-empty answer is the reason the row is
+// quarantined instead of written. Used where several parents can be missing.
+func (b *batch) guarded(id, probe string, probeArgs []any, sql string, args ...any) {
+	b.writes = append(b.writes, write{sql: sql, args: args, id: id, probe: probe, probeArgs: probeArgs})
 }
 
 func (b *batch) skip(id, reason, detail string) {
@@ -277,6 +298,16 @@ func (im *Importer) writeBatch(ctx context.Context, b *batch, lastKey dynamo.Key
 	}
 	written := 0
 	for _, w := range b.writes {
+		if w.probe != "" {
+			var reason string
+			if err := tx.QueryRow(ctx, w.probe, w.probeArgs...).Scan(&reason); err != nil {
+				return fmt.Errorf("probe %s: %w", firstWords(w.sql), err)
+			}
+			if reason != "" {
+				b.quarantine = append(b.quarantine, quarantineRow{id: w.id, reason: reason})
+				continue
+			}
+		}
 		tag, err := tx.Exec(ctx, w.sql, w.args...)
 		if err != nil {
 			return fmt.Errorf("%s: %w", firstWords(w.sql), err)
@@ -360,5 +391,6 @@ func firstWords(s string) string {
 	return strings.Join(f, " ")
 }
 
-// elapsed formats a duration for the log.
-func elapsed(start time.Time) string { return time.Since(start).Round(time.Millisecond).String() }
+// key names a pass in the bookkeeping tables; the stage is part of it, so a checkpoint of one stage
+// is never resumed by a run on another.
+func (im *Importer) key(src Source) string { return im.opts.Stage + "/" + src.Name }

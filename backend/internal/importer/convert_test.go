@@ -80,8 +80,8 @@ func TestConvertUserWritesIdentitiesAndEmails(t *testing.T) {
 		switch {
 		case strings.HasPrefix(w.sql, "INSERT INTO users "):
 			users++
-			if w.args[1] != "Alice" {
-				t.Errorf("name arg = %v", w.args[1])
+			if w.args[2] != "Alice" {
+				t.Errorf("name arg = %v", w.args[2])
 			}
 		case strings.HasPrefix(w.sql, "INSERT INTO user_identities"):
 			identities++
@@ -98,10 +98,8 @@ func TestConvertUserWritesIdentitiesAndEmails(t *testing.T) {
 	if len(b.quarantine) != 1 || !strings.Contains(b.quarantine[0].reason, "gitlab login") {
 		t.Errorf("quarantine = %+v", b.quarantine)
 	}
-	for _, w := range b.writes {
-		if strings.Contains(w.sql, "username") {
-			t.Error("the username must not be written before the auth-service check exists")
-		}
+	if b.writes[0].args[1] != "alice" {
+		t.Errorf("username arg = %v", b.writes[0].args[1])
 	}
 }
 
@@ -152,5 +150,53 @@ func TestSelectSourcesKeepsImportOrder(t *testing.T) {
 	}
 	if _, err := selectSources([]string{"signatures"}); err == nil {
 		t.Error("an unknown table must be refused")
+	}
+}
+
+func TestUUIDStrIsCanonical(t *testing.T) {
+	for in, want := range map[string]string{
+		"24D71D78-2266-46C0-A795-698419E50BDB":   "24d71d78-2266-46c0-a795-698419e50bdb",
+		"'24d71d78-2266-46c0-a795-698419e50bdb'": "24d71d78-2266-46c0-a795-698419e50bdb",
+		"None":                                   "", "not-a-uuid": "",
+	} {
+		if got := uuidStr(dynamo.Item{"x": s(in)}, "x"); got != want {
+			t.Errorf("uuidStr(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestConvertClaGroupProjectQuarantinesIncompleteRows(t *testing.T) {
+	for name, it := range map[string]dynamo.Item{
+		"no project id": {"cla_group_id": s("11111111-1111-4111-8111-111111111111")},
+		"no CLA Group":  {"project_sfid": s("a092M00001IV3znQAD")},
+	} {
+		b := newBatch("dev/projects-cla-groups")
+		if err := convertClaGroupProject(context.Background(), b, it); err != nil {
+			t.Fatal(err)
+		}
+		if len(b.writes) != 0 || len(b.quarantine) != 1 {
+			t.Errorf("%s: writes=%d quarantine=%+v", name, len(b.writes), b.quarantine)
+		}
+	}
+	b := newBatch("dev/projects-cla-groups")
+	err := convertClaGroupProject(context.Background(), b, dynamo.Item{
+		"project_sfid": s("a092M00001IV3znQAD"), "cla_group_id": s("11111111-1111-4111-8111-111111111111"), "foundation_sfid": s("a092M00001IV3znQAD"),
+	})
+	if err != nil || len(b.writes) != 1 || b.writes[0].ifNoRow == "" || b.writes[0].args[3] != true {
+		t.Errorf("complete row: err=%v writes=%+v", err, b.writes)
+	}
+}
+
+func TestDocumentsWithoutDateKeepDistinctIDs(t *testing.T) {
+	doc := func(name string) *types.AttributeValueMemberM {
+		return &types.AttributeValueMemberM{Value: dynamo.Item{"document_major_version": s("1"), "document_minor_version": s("0"), "document_name": s(name)}}
+	}
+	b := newBatch("dev/projects")
+	err := convertProject(context.Background(), b, dynamo.Item{
+		"project_id": s("11111111-1111-4111-8111-111111111111"), "project_name": s("G"),
+		"project_corporate_documents": &types.AttributeValueMemberL{Value: []types.AttributeValue{doc("a"), doc("b")}},
+	})
+	if err != nil || len(b.writes) != 3 || b.writes[1].args[0] == b.writes[2].args[0] || len(b.quarantine) != 2 {
+		t.Errorf("err=%v writes=%d quarantine=%d", err, len(b.writes), len(b.quarantine))
 	}
 }

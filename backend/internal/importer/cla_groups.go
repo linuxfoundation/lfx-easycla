@@ -15,13 +15,6 @@ import (
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 )
 
-// sources are the source tables in import order (parents before children).
-var sources = []Source{
-	{Name: "projects", Targets: []string{"cla_groups", "cla_group_documents"}, Convert: convertProject},
-	{Name: "projects-cla-groups", Targets: []string{"cla_group_projects"}, Convert: convertClaGroupProject},
-	{Name: "users", Targets: []string{"users", "user_identities", "user_emails"}, Convert: convertUser},
-}
-
 // convertProject maps a projects row to cla_groups and its document lists to cla_group_documents.
 func convertProject(_ context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "project_id")
@@ -53,8 +46,8 @@ func convertProject(_ context.Context, b *batch, it dynamo.Item) error {
 		nullable(uuidStr(it, "project_template_id")), nullable(str(it, "note")),
 		nullableTime(created, createdOK), nullableTime(updated, updatedOK))
 	for claType, attr := range map[string]string{"icla": "project_individual_documents", "ccla": "project_corporate_documents"} {
-		for _, doc := range maps(it, attr) {
-			if err := convertDocument(b, id, claType, doc); err != nil {
+		for i, doc := range maps(it, attr) {
+			if err := convertDocument(b, id, claType, i, doc); err != nil {
 				return err
 			}
 		}
@@ -62,7 +55,9 @@ func convertProject(_ context.Context, b *batch, it dynamo.Item) error {
 	return nil
 }
 
-func convertDocument(b *batch, groupID, claType string, doc dynamo.Item) error {
+// convertDocument writes one document; its id is the uuid5 of group, type, version and creation date,
+// or of the position in the list when the entry has no readable date, so no two entries share an id.
+func convertDocument(b *batch, groupID, claType string, position int, doc dynamo.Item) error {
 	major, okMajor := num(doc, "document_major_version")
 	minor, _ := num(doc, "document_minor_version")
 	if !okMajor {
@@ -70,9 +65,11 @@ func convertDocument(b *batch, groupID, claType string, doc dynamo.Item) error {
 		return nil
 	}
 	created, createdOK := timeAttr(doc, "document_creation_date")
-	createdKey := ""
+	createdKey := "position " + strconv.Itoa(position)
 	if createdOK {
 		createdKey = created.Format("2006-01-02T15:04:05.999999999Z")
+	} else {
+		b.skip(groupID, "document without a creation date, id from its position", claType+" "+str(doc, "document_name"))
 	}
 	id := derivedID("cla_group_documents", groupID, claType, strconv.FormatInt(major, 10)+"."+strconv.FormatInt(minor, 10), createdKey)
 	var tabs any

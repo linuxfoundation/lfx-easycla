@@ -12,8 +12,8 @@ import (
 
 // convertUser maps a users row to users, user_identities and user_emails.
 //
-// users.username stays empty in this version: the design sets it only when the auth service
-// confirms the stored lf_username (03, open point 6), and that lookup is not wired yet.
+// The stored lf_username is imported as it is. The design keeps it only when the auth service
+// confirms the account (03, open point 6); that check is not wired yet and a later run applies it.
 func convertUser(_ context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "user_id")
 	if id == "" {
@@ -22,11 +22,11 @@ func convertUser(_ context.Context, b *batch, it dynamo.Item) error {
 	}
 	created, createdOK := timeAttr(it, "date_created")
 	updated, updatedOK := timeAttr(it, "date_modified")
-	b.exec(`INSERT INTO users (id, name, note, created_on, updated_on)
-	        VALUES ($1, $2, $3, COALESCE($4, NOW()), COALESCE($5, $4, NOW()))
-	        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, note = EXCLUDED.note,
+	b.exec(`INSERT INTO users (id, username, name, note, created_on, updated_on)
+	        VALUES ($1, $2, $3, $4, COALESCE($5, NOW()), COALESCE($6, $5, NOW()))
+	        ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, name = EXCLUDED.name, note = EXCLUDED.note,
 	          created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
-		id, nullable(str(it, "user_name")), nullable(str(it, "note")),
+		id, nullable(str(it, "lf_username")), nullable(str(it, "user_name")), nullable(str(it, "note")),
 		nullableTime(created, createdOK), nullableTime(updated, updatedOK))
 
 	for provider, attrs := range map[string][2]string{"github": {"user_github_id", "user_github_username"}, "gitlab": {"user_gitlab_id", "user_gitlab_username"}} {
