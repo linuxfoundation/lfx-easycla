@@ -555,15 +555,15 @@ These follow from the numbers. They are decided in the schema document, not here
 
 ## Open points
 
-| # | Point | Proposal | Who decides |
+| # | Point | Proposal | Decision |
 |---|---|---|---|
-| 1 | The approval list is stored twice | `approvals` is the source. The import compares it with the lists inside the CCLA rows and reports every difference | EasyCLA team |
-| 2 | Employee acknowledgements exist in two forms | One target table. Both mappings are part of the field mapping | EasyCLA team |
-| 3 | 2,443 ICLA and 1,145 CCLA requests were never signed | Not imported as signatures. Whether an envelope that is open on the day of the switch is carried over belongs to the switch plan | Product owner, EasyCLA team |
-| 4 | `user_docusign_raw_xml` | Not imported. DynamoDB stays as the archive (plan M5) | Product owner |
-| 5 | Two thirds of the user rows are referenced by no signature | Import a user row only when a signature, a request, an approval or a CLA Manager list refers to it. Everyone else gets the contributor record on the first call to `/cla/me` (01) | Architects, EasyCLA team |
-| 6 | A signature needs its signer's LF username. 46% of the signers have one on their user row, and 6% of this year's ICLA signers | As in 02, open question 1: set `signer` at import where a username exists, and the rest when the person next proves the account. The numbers above size it | Architects, EasyCLA team |
-| 7 | 1,793 signed acknowledgements are on a user row with no LF username and no GitHub or GitLab account | Keep them with the e-mail address they were approved by, and report them | EasyCLA team |
-| 8 | One Account can have several company rows: 3,821 rows for 3,354 Accounts | The signing entity name is kept with the CCLA. It depends on the answer to the signing entity question on 02 | Architects, EasyCLA team |
-| 9 | `ccla-whitelist-requests`, `company-invites`, `user-permissions` | Not imported | EasyCLA team |
-| 10 | Signature rows point 202 times at a user, CLA Group or company row that does not exist | Quarantine and report, as Mentorship does | EasyCLA team |
+| 1 | The approval list is stored twice | The lists inside the CCLA row are the source of who is approved, because both backends decide from them; `approvals` adds the dates and the removed entries. The two disagree on about 1,200 of the 3,218 approved CCLAs: 3,973 entries are in a row list and not active in `approvals` | Decided 2026-12-29 |
+| 2 | Employee acknowledgements exist in two forms | One target table. Both mappings are part of the field mapping | Agreed 2026-12-29 |
+| 3 | 2,443 ICLA and 1,145 CCLA requests were never signed | Not imported as signatures. Whether an envelope that is open on the day of the switch is carried over belongs to the switch plan | Open: product owner, EasyCLA team |
+| 4 | `user_docusign_raw_xml` | Not imported. DynamoDB stays as the archive (plan M5) | Open: product owner |
+| 5 | Two thirds of the user rows are referenced by no signature | Import a user row only when a signature, a request, an approval or a CLA Manager list refers to it. Everyone else gets the contributor record on the first call to `/cla/me` (01) | Agreed 2026-12-29 |
+| 6 | A signature needs its signer's LF username. 46% of the signers have one on their user row, and 6% of this year's ICLA signers | As in 02, open question 1: set `signer` at import where a username exists, and the rest when the person next proves the account. The numbers above size it | Open: architects, EasyCLA team |
+| 7 | 1,793 signed acknowledgements are on a user row with no LF username and no GitHub or GitLab account | Keep them with the e-mail address they were approved by, and report them | Open: EasyCLA team |
+| 8 | One Account can have several company rows: 3,821 rows for 3,354 Accounts | The signing entity name is kept with the CCLA. It depends on the answer to the signing entity question on 02 | Open: architects, EasyCLA team |
+| 9 | `ccla-whitelist-requests`, `company-invites`, `user-permissions` | Not imported | Agreed 2026-12-29 |
+| 10 | Signature rows point 202 times at a user, CLA Group or company row that does not exist | Quarantine and report, as Mentorship does | Open: EasyCLA team |

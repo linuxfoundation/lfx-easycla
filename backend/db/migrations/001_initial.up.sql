@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS cla_groups (
 -- ============================================
 -- TABLE: cla_group_documents
 -- Source: cla-prod-projects (project_individual_documents, project_corporate_documents)
--- One row per version of the ICLA or CCLA text of a CLA Group.
+-- One row per document of a CLA Group. A template applied again adds a document with the same version; the newest one is current.
 -- ============================================
 CREATE TABLE IF NOT EXISTS cla_group_documents (
   id                UUID         PRIMARY KEY,
@@ -71,7 +71,6 @@ CREATE TABLE IF NOT EXISTS cla_group_documents (
   tabs              JSONB,
   created_on        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_on        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  UNIQUE (cla_group_id, cla_type, major_version, minor_version),
   CONSTRAINT cla_group_documents_type_check CHECK (cla_type IN ('icla', 'ccla'))
 );
 
@@ -114,7 +113,6 @@ CREATE TABLE IF NOT EXISTS github_organizations (
   id                        UUID         PRIMARY KEY,
   name                      TEXT         NOT NULL,
   installation_id           BIGINT,
-  cla_group_id              UUID         REFERENCES cla_groups(id) ON DELETE SET NULL,
   project_uid               UUID,
   legacy_project_sfid       TEXT,
   enabled                   BOOLEAN      NOT NULL DEFAULT true,
@@ -278,8 +276,10 @@ CREATE TABLE IF NOT EXISTS cclas (
   signed_on              TIMESTAMPTZ,
   signing_entity_name    TEXT,
   signatory_name         TEXT,
-  signer_name            TEXT,
+  signer_docusign_name   TEXT,
   docusign_envelope_id   TEXT,
+  signed_document_key    TEXT,
+  signing_request_id     UUID,
   approved               BOOLEAN      NOT NULL,
   auto_create_ecla       BOOLEAN      NOT NULL DEFAULT false,
   embargo_acked          BOOLEAN,
@@ -362,10 +362,13 @@ CREATE TABLE IF NOT EXISTS signatures (
   signed_on                 TIMESTAMPTZ,
   signed_via                VARCHAR(20),                     -- github | gitlab | gerrit
   docusign_envelope_id      TEXT,
+  signed_document_key       TEXT,
+  signing_request_id        UUID,
   approved                  BOOLEAN      NOT NULL,
   embargo_acked             BOOLEAN,
   signer_username           TEXT,
   signer_name               TEXT,
+  signer_docusign_name      TEXT,
   signer_email              TEXT,
   signer_github_id          BIGINT,
   signer_github_username    TEXT,
@@ -402,13 +405,18 @@ CREATE TABLE IF NOT EXISTS signing_requests (
   document_minor_version INTEGER,
   docusign_envelope_id   TEXT         UNIQUE,
   status                 VARCHAR(20)  NOT NULL DEFAULT 'open',   -- open | completed | declined | voided | expired
+  signed_via             VARCHAR(20),                             -- github | gitlab | gerrit
   return_url             TEXT,
   created_on             TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_on             TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   CONSTRAINT signing_requests_kind_check   CHECK (kind IN ('icla', 'ccla')),
   CONSTRAINT signing_requests_status_check CHECK (status IN ('open', 'completed', 'declined', 'voided', 'expired')),
+  CONSTRAINT signing_requests_via_check    CHECK (signed_via IS NULL OR signed_via IN ('github', 'gitlab', 'gerrit')),
   CONSTRAINT signing_requests_entity_check CHECK (kind = 'icla' OR signing_entity_id IS NOT NULL)
 );
+
+ALTER TABLE signatures ADD CONSTRAINT signatures_request_fkey FOREIGN KEY (signing_request_id) REFERENCES signing_requests(id) ON DELETE SET NULL;
+ALTER TABLE cclas      ADD CONSTRAINT cclas_request_fkey      FOREIGN KEY (signing_request_id) REFERENCES signing_requests(id) ON DELETE SET NULL;
 
 -- ============================================
 -- TABLE: activity_events
@@ -471,8 +479,6 @@ CREATE INDEX IF NOT EXISTS idx_cla_group_projects_group     ON cla_group_project
 -- Repositories: the PR check starts from the provider's repository id
 CREATE UNIQUE INDEX IF NOT EXISTS uq_github_organizations_name ON github_organizations(lower(name));
 CREATE INDEX IF NOT EXISTS idx_github_organizations_installation ON github_organizations(installation_id) WHERE installation_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_github_organizations_group   ON github_organizations(cla_group_id) WHERE cla_group_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_gitlab_groups_group          ON gitlab_groups(cla_group_id) WHERE cla_group_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_gerrit_instances_group       ON gerrit_instances(cla_group_id);
 CREATE INDEX IF NOT EXISTS idx_repositories_external        ON repositories(provider, external_id) WHERE external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_repositories_group           ON repositories(cla_group_id) WHERE cla_group_id IS NOT NULL;
@@ -501,7 +507,7 @@ CREATE INDEX IF NOT EXISTS idx_signatures_group_user        ON signatures(cla_gr
 CREATE INDEX IF NOT EXISTS idx_signatures_user              ON signatures(user_id);
 CREATE INDEX IF NOT EXISTS idx_signatures_ccla              ON signatures(ccla_id) WHERE ccla_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_signatures_envelope          ON signatures(docusign_envelope_id) WHERE docusign_envelope_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_signing_requests_user        ON signing_requests(user_id, cla_group_id) WHERE status = 'open';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_signing_requests_open ON signing_requests(cla_group_id, user_id, kind, COALESCE(signing_entity_id, '00000000-0000-0000-0000-000000000000')) WHERE status = 'open';
 
 -- Activity: read per CLA Group, and per signing entity within a CLA Group, newest first
 CREATE INDEX IF NOT EXISTS idx_activity_events_group        ON activity_events(cla_group_id, occurred_on DESC) WHERE cla_group_id IS NOT NULL;
