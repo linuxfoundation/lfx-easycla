@@ -137,7 +137,6 @@ CREATE TABLE IF NOT EXISTS gitlab_groups (
   name                      TEXT         NOT NULL,
   full_path                 TEXT,
   url                       TEXT,
-  cla_group_id              UUID         REFERENCES cla_groups(id) ON DELETE SET NULL,
   project_uid               UUID,
   legacy_project_sfid       TEXT,
   enabled                   BOOLEAN      NOT NULL DEFAULT true,
@@ -477,6 +476,7 @@ CREATE INDEX IF NOT EXISTS idx_cla_groups_foundation        ON cla_groups(founda
 CREATE INDEX IF NOT EXISTS idx_cla_group_projects_group     ON cla_group_projects(cla_group_id);
 
 -- Repositories: the PR check starts from the provider's repository id
+CREATE INDEX IF NOT EXISTS idx_cla_group_documents_group ON cla_group_documents(cla_group_id, cla_type, major_version DESC, minor_version DESC, created_on DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_github_organizations_name ON github_organizations(lower(name));
 CREATE INDEX IF NOT EXISTS idx_github_organizations_installation ON github_organizations(installation_id) WHERE installation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_gerrit_instances_group       ON gerrit_instances(cla_group_id);
