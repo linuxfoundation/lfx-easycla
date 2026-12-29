@@ -474,9 +474,9 @@ CREATE TRIGGER set_updated_on BEFORE UPDATE ON activity_events       FOR EACH RO
 -- CLA Groups and projects
 CREATE INDEX IF NOT EXISTS idx_cla_groups_foundation        ON cla_groups(foundation_project_uid) WHERE foundation_project_uid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_cla_group_projects_group     ON cla_group_projects(cla_group_id);
+CREATE INDEX IF NOT EXISTS idx_cla_group_documents_group  ON cla_group_documents(cla_group_id, cla_type, major_version DESC, minor_version DESC, created_on DESC);
 
 -- Repositories: the PR check starts from the provider's repository id
-CREATE INDEX IF NOT EXISTS idx_cla_group_documents_group ON cla_group_documents(cla_group_id, cla_type, major_version DESC, minor_version DESC, created_on DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_github_organizations_name ON github_organizations(lower(name));
 CREATE INDEX IF NOT EXISTS idx_github_organizations_installation ON github_organizations(installation_id) WHERE installation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_gerrit_instances_group       ON gerrit_instances(cla_group_id);
