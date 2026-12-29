@@ -124,9 +124,9 @@ flowchart LR
 | Project service | Outbound | Name and parent of one project, to validate the projects of a CLA Group | NATS request `lfx.projects-api.get_name`, `lfx.projects-api.get_parent_uid` | NATS in the cluster. Narrow lookups for one project | Planned |
 | Member service | Outbound | Name of one `b2b_org`, to confirm the company a CCLA is signed for | NATS request, one `b2b_org` by uid | NATS in the cluster. The lookup does not exist yet | Planned |
 | Member service | Outbound | Find or create the `b2b_org` of a company that is not on the platform yet, when a signed-in user starts a CCLA for it | HTTPS through the gateway, `POST /b2b_orgs/find-or-create` | Machine access token of the service (client credentials, private-key JWT). Its principal is a `member` of the team that guards the route | Planned. The route exists, and today's EasyCLA calls it |
-| Sanctions Screening Service | Outbound | Sanctions status of a company before it can sign | HTTP in the cluster | Access token from Auth0 for the screening service's audience, with the service's own machine client | Planned |
+| Sanctions Screening Service | Outbound | Sanctions status of a company. As today, a flagged company cannot sign, its CCLAs are read-only and its acknowledgements do not count in a check | HTTP in the cluster | Access token from Auth0 for the screening service's audience, with the service's own machine client | Planned |
 | Auth0 | Outbound | Tokens for the Sanctions Screening Service and for the gateway | OAuth2 token endpoint | Client credentials with private-key JWT | Planned |
-| GitHub | Outbound | Commit statuses and comments on pull requests, commit authors, merge queue | REST | Installation access token of the EasyCLA GitHub App, limited to the App's permissions and to the repositories of that installation | Planned |
+| GitHub | Outbound | Commit statuses and comments on pull requests, commit authors, an author's public organizations, merge queue | REST | Installation access token of the EasyCLA GitHub App, limited to the App's permissions and to the repositories of that installation | Planned |
 | GitHub | Outbound | Learn which GitHub account is signing | REST | One-time login code, exchanged with the client secret. The user token is used once and discarded | Planned |
 | GitLab | Outbound | Commit statuses and comments on merge requests, webhooks of connected projects | REST | OAuth token of the connected GitLab group, stored encrypted | Planned |
 | GitLab | Outbound | Learn which GitLab account is signing; connect a group | REST | One-time login code, exchanged with the application secret | Planned |
@@ -136,6 +136,8 @@ flowchart LR
 | v1 mapping lookup | Outbound | Map a Salesforce project id to a v2 project uid during the import | NATS request `lfx.lookup_v1_mapping` | NATS in the cluster | Planned, until the switch |
 
 The service calls no v1 service. Organizations are the platform's `b2b_org`. The service keeps no organization records and never changes one. When a signed-in user starts a CCLA for a company that is not on the platform yet, the service asks the member service to find or create the `b2b_org`, as today's EasyCLA does. The call is made with the service's own machine identity and is limited per caller.
+
+The service writes no LDAP group. Gerrit learns who is covered from the Auth0 login action, as today. The group updates that today's system still sends to the LF LDAP groups are not rebuilt.
 
 A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. About 360 companies with a signed CCLA are in this group today.
 
@@ -150,6 +152,7 @@ Each of the three object types has its own root path, named after the type. Rout
 | `GET /cla_groups/{uid}` and its CLA documents | None. Public fields only |
 | `POST /cla_groups` | `writer_guard` on the `project` named in the request |
 | Other routes under `/cla_groups/{uid}` | `writer`, `maintainer` or `auditor` on `cla_group:{uid}` |
+| Connect, change or remove a GitHub organization or a GitLab group | Open. Proposed: `writer_guard` on the foundation's `project` (see Authorization model) |
 | Routes under `/cclas/{uid}` | `manager`, `auditor` or `first_manager_guard` on `ccla:{uid}` |
 | Routes under `/cla_signatures/{uid}` | `writer`, `auditor` or `signer` on `cla_signature:{uid}` |
 | `GET /cla/authorizations/{cla_group_uid}/{username}` | `member` on `team:cla_authorization_readers` |
@@ -198,7 +201,7 @@ There is no public route that creates an administrator or a first user of anythi
 
 ### GitHub or GitLab login while signing
 
-A signature covers a GitHub or GitLab account only when the contributor has proven that account with a login. In a pull request this happens while signing.
+A contributor's own signature covers a GitHub or GitLab account only when the contributor has proven that account with a login. In a pull request this happens while signing. Two cases need no login, as today: an account that a CLA Manager names on an approval list (see Acknowledgements), and an account on an imported record, which the check keeps matching.
 
 ```mermaid
 sequenceDiagram
@@ -317,6 +320,8 @@ An ICLA carries only `cla_group`, and an acknowledgement carries only `ccla`. So
 
 A CLA Group has no `viewer`: what it shows to everyone is public and needs no check. Repositories, CLA Managers, CLA Maintainers, approval lists, CLA documents and activity are not types. They live inside a CLA Group or a CCLA and are guarded by it.
 
+A connected GitHub organization or GitLab group does not live inside one CLA Group. As today, it belongs to a foundation and serves every CLA Group of that foundation, while each repository is in one CLA Group: 4 organizations have enabled repositories in several CLA Groups today, one of them in 13. So enabling a repository is guarded by its CLA Group, but connecting an organization, removing it and changing its settings (automatic enabling, branch protection) reach every one of those CLA Groups. A CLA Maintainer of one group must not be able to do that. Proposed guard: `writer_guard` on the foundation's `project`, as for `POST /cla_groups`, with no new type. Today these routes ask for rights on the project named in the request. This point is open for the architects.
+
 ### Today's roles
 
 | Today (ACS role) | In this model |
@@ -422,6 +427,12 @@ sequenceDiagram
 - **Retries.** A failed event is retried with a growing delay. An event that keeps failing stays stored with its error and raises an alert.
 - **Missed events.** GitHub does not retry a delivery that failed. A scheduled job asks GitHub for failed deliveries of the App and has them delivered again.
 - **Signatures and checks.** When a signature, an approval list or a CCLA changes, the worker runs the open pull requests of the affected contributors again.
+- **What the check reads.** The check only reads: it never creates a signature or an acknowledgement. Besides signatures and approval lists it uses, as today:
+  - the skip rules of the GitHub organization, which let bots pass;
+  - the co-authors of a commit, where the organization has that switched on;
+  - the author's public GitHub organizations, for an approval list entry that names an organization. GitHub is asked for them, and when that call fails the entry does not match;
+  - the sanctions flag of the company: an acknowledgement under a flagged company does not count.
+- **Document versions.** A signature counts whatever version of the CLA document it was signed under, as today. 30% of the signed ICLAs are under an older major version than their CLA Group's current document. The version matters only when a person signs again.
 - GitLab follows the same steps with the group's token.
 
 ### Signing with DocuSign
@@ -452,7 +463,7 @@ sequenceDiagram
 ```
 
 - **The webhook is only a trigger.** The state comes from DocuSign's answer to the service's own call.
-- **One envelope.** The signing request is written before DocuSign is called. A unique key allows one open request per person, CLA Group, document version and what is signed: an ICLA, or the CCLA of one signing entity. So two calls at the same time get the same row, and requests for two signing entities never share an envelope. Only the call that holds the request creates its envelope. The other one waits and gets the same signing link.
+- **One envelope.** The signing request is written before DocuSign is called. A unique key allows one open request per person, CLA Group and what is signed: an ICLA, or the CCLA of one signing entity. So two calls at the same time get the same row, and requests for two signing entities never share an envelope. Only the call that holds the request creates its envelope. The other one waits and gets the same signing link. The document version is not part of the key: when the CLA document has changed since the request was opened, the next call closes that request, voids its envelope and opens a new one, so a person never holds two open envelopes for one agreement.
 - **A lost envelope id.** Every envelope carries the uid of its signing request. If the service stops after DocuSign created the envelope and before the id is stored, the next call or the refresh job finds the envelope at DocuSign by that uid and stores the id. No second envelope is created.
 - **One result.** The signing request row is locked while a result is applied, and one request creates at most one signature or CCLA. The webhook and the refresh job can run at the same time without creating two.
 - **One CCLA.** Signing requests are per person, so two people of one company can each hold an open envelope for the same CCLA. The first envelope that is completed creates it. The transaction that creates a CCLA locks the row of its signing entity and goes on only when that entity has no valid CCLA for the CLA Group. It also closes every other open request for that signing entity and CLA Group, and the refresh job voids their envelopes at DocuSign, so none can be signed later. An envelope that was completed before it was voided creates nothing: its request is closed, and the person who started it sees that the company already has a CCLA.
@@ -460,6 +471,15 @@ sequenceDiagram
 - **Forward only.** An envelope moves from sent to completed, declined or voided. A request that is completed is never changed by a later status.
 - **Limits.** Each caller can start a limited number of signing requests in a period. An open envelope is used again, and none is created when the same agreement is already signed: the person's ICLA, or that signing entity's CCLA, for that CLA Group. So a caller cannot create envelopes without end.
 - **A new CCLA.** The person who started the request becomes the first CLA Manager, in the same transaction that creates the CCLA. Until then the request gives no permission.
+
+### Acknowledgements
+
+An employee's acknowledgement has no DocuSign step and no signing request row. It is written in one transaction, in two ways, as today:
+
+- **By the contributor.** `POST /cla/me/signing_requests` for an acknowledgement. The service checks that the company has an approved CCLA for the CLA Group and that its approval list covers the caller, and writes the acknowledgement at once.
+- **Automatically.** The CLA Managers of a CCLA can switch this on. Then every change of the approval list, and switching the option on, writes the acknowledgement of each person that an entry names by e-mail address or by GitHub or GitLab username. The person's contributor record is created when there is none. Entries for a domain or an organization name no person and create nothing. 453 of the 3,218 approved CCLAs use this today.
+
+Both are writes behind a guard: the caller's own route, or `manager` on the CCLA. A new acknowledgement is published like any other: `ccla`, and `signer` when the person's LF username is known. The open pull requests of that person then run again.
 
 ### Import from today's system
 
@@ -529,7 +549,7 @@ After the switch the new service catches up on what happened during the window. 
 | Outbox rows and the record of published objects | Postgres | No | The record lists every object the service has published. A removed object stays in it for two days, marked as removed, so its delete can be sent again |
 | Signed PDFs and CLA document PDFs | S3, private bucket | Personal data, signatures | Read only through the service. The only copy of a signed document outside DocuSign |
 
-Why the service keeps contributor records: the check on a pull request must decide, with no user present, whether a commit author is covered. The author is known only by a GitHub or GitLab account id or by an e-mail address. So the service keeps, for each person who signed or started to sign, the proven accounts and the e-mail addresses. It is not a user profile. Names and other profile data come from the auth service when they are shown.
+Why the service keeps contributor records: the check on a pull request must decide, with no user present, whether a commit author is covered. The author is known only by a GitHub or GitLab account id or by an e-mail address. So the service keeps, for each person who signed, started to sign or got an automatic acknowledgement, the proven accounts and the e-mail addresses. It is not a user profile. Names and other profile data come from the auth service when they are shown.
 
 - **Not stored:** LF access, ID or refresh tokens; GitHub and GitLab user tokens from a login; webhook secrets, provider keys and client secrets (they are in the secret store).
 - **User key.** The LF username, which is the principal in the gateway JWT. A contributor imported without one gets it when they next prove their GitHub or GitLab account.
