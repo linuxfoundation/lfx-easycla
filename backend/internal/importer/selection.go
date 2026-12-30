@@ -404,9 +404,9 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 		if !match {
 			return nil
 		}
-		_, hasGitHub := num(it, "user_github_id")
-		_, hasGitLab := num(it, "user_gitlab_id")
-		u := userChoice{id: id, loginOnly: !hasGitHub && !hasGitLab && str(it, "user_github_username") != ""}
+		githubID, _ := num(it, "user_github_id")
+		gitlabID, _ := num(it, "user_gitlab_id")
+		u := userChoice{id: id, loginOnly: githubID <= 0 && gitlabID <= 0 && str(it, "user_github_username") != ""}
 		if name == "" {
 			record(it, u, "")
 			return nil
@@ -529,6 +529,9 @@ func (s *selection) identityHash(it dynamo.Item) [sha256.Size]byte {
 	addresses := append(stringList(it, "user_emails"), str(it, "lf_email"))
 	slices.Sort(addresses)
 	fields := append([]string{"v1", s.stage, uuidStr(it, "user_id"), str(it, "lf_username"), str(it, "user_github_id"), str(it, "user_github_username")}, addresses...)
+	if id, ok := num(it, "user_github_id"); ok && id <= 0 {
+		fields[0] = "v2" // A cached v1 match could rely on a handle with a placeholder ID.
+	}
 	data, _ := json.Marshal(fields)
 	return sha256.Sum256(data)
 }
@@ -597,7 +600,7 @@ func matches(a *platform.Account, it dynamo.Item, emails []string) bool {
 		}
 	}
 	gh := str(it, "user_github_username")
-	if _, ok := num(it, "user_github_id"); ok && validLogin(gh) {
+	if id, _ := num(it, "user_github_id"); id > 0 && validLogin(gh) {
 		for _, l := range a.Logins {
 			if l.Provider == "github" && strings.EqualFold(l.Handle, gh) {
 				return true

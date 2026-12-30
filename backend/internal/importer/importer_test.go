@@ -5,6 +5,7 @@ package importer
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,6 +78,9 @@ func (f *fixture) Describe(_ context.Context, name string) (int64, error) {
 }
 
 func (f *fixture) Scan(_ context.Context, name string, key dynamo.Key, fields []string, visit func(dynamo.Page) error) error {
+	if name == "gitlab-orgs" && (len(fields) == 0 || slices.Contains(fields, "auth_info")) {
+		return errors.New("GitLab OAuth data requested")
+	}
 	rows := f.rows[name]
 	if len(rows) == 0 {
 		return visit(dynamo.Page{})
@@ -181,6 +185,23 @@ func TestSelectionIndependentOfScanOrder(t *testing.T) {
 		}
 		for _, rows := range f.rows {
 			slices.Reverse(rows)
+		}
+	}
+}
+
+func TestNonpositiveProviderIDs(t *testing.T) {
+	for _, id := range []types.AttributeValue{n("0"), s("-1")} {
+		f := sampleData()
+		user := f.rows["users"][0]
+		user["user_github_id"], user["user_gitlab_id"] = id, id
+		im := New(f, nil, slog.Default(), Options{Stage: "dev", Directory: f})
+		im.plan = newSelection(f)
+		if err := im.prepare(t.Context(), sources); err != nil {
+			t.Fatal(err)
+		}
+		choice := im.plan.candidates[uid(4)]
+		if choice.id != uid(4) || choice.username != "" || !choice.loginOnly || len(im.plan.ackAlias) != 0 {
+			t.Error("invalid provider ID confirmed a username or merged acknowledgements")
 		}
 	}
 }
@@ -296,6 +317,24 @@ func TestPostgresImport(t *testing.T) {
 	}
 	check("SELECT count(*)=1 FROM ccla_managers")
 	check("SELECT count(*)=2 FROM signatures")
+	f.rows["users"][0]["user_github_id"] = n("0")
+	f.rows["users"][0]["user_gitlab_id"] = s("-1")
+	f.rows["users"][1]["user_github_id"] = n("0")
+	// A previous import accepted a matching handle even with a zero ID.
+	old := sha256.Sum256(fmt.Appendf(nil, `["v1","dev","%s","alice","0","Octocat",""]`, uid(4)))
+	if _, err := pool.Exec(ctx, "UPDATE import_user_checks SET input_hash=$1 WHERE source_id=$2", old[:], uid(4)); err != nil {
+		t.Fatal(err)
+	}
+	corrected := run(Options{UserCheckTTL: 24 * time.Hour}, "")
+	if checks := corrected[2].UserChecks; checks.Reused != 1 || checks.Matched != 1 || checks.Mismatch != 2 {
+		t.Fatalf("invalid ID reused a handle match or defeated verified email: %+v", checks)
+	}
+	check("SELECT count(*)=0 FROM user_identities")
+	check("SELECT count(*)=3 FROM import_quarantine WHERE warning AND reason IN ('github account id is not positive','gitlab account id is not positive')")
+	check("SELECT count(*)=1 FROM import_quarantine WHERE warning AND reason='acknowledgement has a GitHub login without an account id'")
+	check(`SELECT count(*)=2 AND count(u.username)=1 AND bool_or(u.id=$1 AND u.username='alice')
+ FROM signatures s JOIN users u ON u.id=s.user_id WHERE s.kind='acknowledgement' AND s.approved`, uid(3))
+
 	// Restore the empty targets for the checkpoint tests.
 	fresh := sampleData()
 	f.rows = map[string][]dynamo.Item{}

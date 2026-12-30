@@ -1,7 +1,7 @@
 # Copyright The Linux Foundation and each contributor to LFX.
 # SPDX-License-Identifier: MIT
 
-FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/go:latest-dev@sha256:12b02b9f84197e22786e72eb18a584c3f5f4603710cec5b7b951e351504e1d4f AS builder
+FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/go:latest-dev@sha256:a9d161c76f4c8e71ecc9bb3c8d8c9406ce3c834d1d4bd0f4f4037bfc2cfecf55 AS builder
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download

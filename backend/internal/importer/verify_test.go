@@ -106,6 +106,15 @@ func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture
 	if _, err := Verify(ctx, conn.Conn(), changed, "dev", nil); err == nil {
 		t.Fatal("accepted interrupted scan")
 	}
+	if _, err := pool.Exec(ctx, `UPDATE user_identities SET external_id=0 WHERE external_id=42`); err != nil {
+		t.Fatal(err)
+	}
+	if p := verify(f, nil); p.Differences["non-positive provider account id"] != 1 {
+		t.Errorf("invalid account id went undetected: %v", p.Differences)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE user_identities SET external_id=42 WHERE external_id=0`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE signatures SET signed_document_key='stale.pdf' WHERE kind='acknowledgement'`); err != nil {
 		t.Fatal(err)
 	}

@@ -59,6 +59,10 @@ func convertUser(_ context.Context, b *batch, it dynamo.Item) error {
 				}
 				continue
 			}
+			if external <= 0 {
+				b.warn(uuidStr(row, "user_id"), provider+" account id is not positive", "")
+				continue
+			}
 			if login != "" && !validLogin(login) {
 				b.warn(uuidStr(row, "user_id"), provider+" login is no account name", "")
 				login = ""

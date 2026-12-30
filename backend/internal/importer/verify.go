@@ -82,11 +82,13 @@ func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, do
 		}
 		result.Tables[name] = count
 	}
-	var proven int64
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM easycla.user_identities WHERE proven_on IS NOT NULL`).Scan(&proven); err != nil {
+	var proven, invalid int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE proven_on IS NOT NULL), count(*) FILTER (WHERE external_id <= 0)
+ FROM easycla.user_identities`).Scan(&proven, &invalid); err != nil {
 		return nil, err
 	}
 	result.difference("provider identities marked proven during import", proven)
+	result.difference("non-positive provider account id", invalid)
 	result.difference("unexpected signing requests", result.Tables["signing_requests"])
 	for _, spec := range keyChecks {
 		if err := result.keys(ctx, tx, source, spec, reports[spec.pass], documents); err != nil {
