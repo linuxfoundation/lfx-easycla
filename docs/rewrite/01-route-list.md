@@ -44,7 +44,7 @@ All are **signed in**, with no object to check. The service takes the identity f
 
 | Route | Replaces | What it does |
 |---|---|---|
-| `GET /cla/me` | `GET /v2/user/{user_id}`, `GET /v4/user-from-token`, `POST` and `PUT /v3/users` | The caller's own contributor record: linked GitHub and GitLab accounts, e-mail addresses |
+| `GET`, `PUT /cla/me` | `GET /v2/user/{user_id}`, `GET /v4/user-from-token`, `POST` and `PUT /v3/users` | The caller's own contributor record: linked GitHub and GitLab accounts, e-mail addresses. `GET` only reads. `PUT` creates the record when there is none and attaches the caller's imported records to it. It is a write, so it never runs in an impersonated session |
 | `POST /cla/me/identities/{provider}` | `GET /v2/user-from-session`, `GET /v4/gitlab/user/oauth/callback` | Takes the one-time code of a GitHub or GitLab login. Self Serve receives the redirect and checks the state it issued. The service exchanges the code itself and never accepts an account id |
 | `GET /cla/me/status/{cla_group_uid}` | `GET /v2/user/{user_id}/active-signature`, `GET /v2/user/{user_id}/project/{project_id}/last-signature`, `POST /v2/check-prepare-employee-signature`, `GET /v3/company/{companyID}/cla-group/{claGroupID}/org-lens`, `GET .../is-cla-manager-designee`, `GET /v3/company/signing-entity-name` | What the caller still needs for this CLA Group: an ICLA, an approval by the company, an acknowledgement. For the company the caller picks, it names the signing entities that have a signed CCLA for this CLA Group, so the contributor finds the right one without a lookup by name |
 | `POST /cla/me/signing_requests`, `GET /cla/me/signing_requests/{uid}` | `POST /v4/request-individual-signature`, `POST /v4/self-serve/prepare-sign`, `POST /v2/request-employee-signature`, `POST /v1/user/gerrit`, `POST /v4/self-serve/request-corporate-signature`, the two `.../cla-manager-designee` routes, `POST /v4/user/{userID}/invite-company-admin` | Starts an ICLA, an acknowledgement, or a CCLA for a company (sign it, or send it to a signatory). Uses the open envelope again, and creates none for someone who has signed. The signature or the CCLA exists only when signing is confirmed. An acknowledgement needs no DocuSign and is recorded at once |
@@ -93,7 +93,7 @@ The check is on `ccla:{uid}`.
 | `GET /cclas/{uid}/document` | `GET /v4/signatures/{signatureID}/signed-document` | `auditor` | Serve the signed PDF itself, never a storage link |
 | `GET /cclas/{uid}/managers` | The two `.../cla-managers` routes | `auditor` | |
 | `PUT`, `DELETE /cclas/{uid}/managers/{username}` | `POST .../cla-manager`, `DELETE .../cla-manager/{userLFID}` | `manager` | Keep at least one manager. Say in the answer of the `PUT` whether the account was found. No lookup route before it |
-| `PUT /cclas/{uid}/first_manager/{username}` | `POST .../cla-manager/initial` | `first_manager_guard` | For people who can edit the company, as today. Only for a CCLA that has no CLA Manager, otherwise 409 |
+| `PUT /cclas/{uid}/first_manager/{username}` | `POST .../cla-manager/initial` | `first_manager_guard` | For people who can edit the company, as today. Only for a CCLA that has no CLA Manager, otherwise 409. Also 409 for an imported CCLA whose old list held names, none of them an LF account: the import marks it, and a new CLA Manager is a support request |
 | `POST /cclas/{uid}/manager_requests` | `POST .../cla-manager/requests` | signed in | The requester is the caller |
 | `GET /cclas/{uid}/manager_requests`; `POST .../{request_uid}/approve`, `.../deny` | `GET .../cla-manager/requests` and its approve and deny routes | `manager` | |
 | `POST /cclas/{uid}/approval_requests` | `POST /v4/notify-cla-managers` | signed in | The requester is the caller. E-mails the CLA Managers of this CCLA. Limit how often one caller can ask |
@@ -140,7 +140,7 @@ The service publishes these records to the search index. It offers no list route
 | Today | Why |
 |---|---|
 | Create or change a company (`POST /v4/user/{userID}/company` and others) | Not a route of its own. A company is the platform's `b2b_org`. One that is not on the platform yet is found or created through the member service when a CCLA is started for it (`POST /cla/me/signing_requests`), as today |
-| Create or change a user (`POST`, `PUT /v3/users`) | The contributor record is created on the first call to `/cla/me` |
+| Create or change a user (`POST`, `PUT /v3/users`) | The contributor record is created by `PUT /cla/me` |
 | A company's admins (`GET /v4/company/{companySFID}/admin`) | A role on the company, held in `b2b_org` |
 | Delete a CLA Group, add a Gerrit instance (with `GET /v4/gerrit/repos`) | Support actions, as in M4 |
 | The activity of a whole foundation as CSV (`GET /v4/events/foundation/{foundationSFID}/csv`) | No call in the usage snapshot. Self Serve builds this file from the foundation's activity route, as the Project Lens does in M4 |
