@@ -8,7 +8,7 @@ Related: [01-route-list.md](./01-route-list.md) (which route checks which relati
 
 ## Principles
 
-1. **The gateway decides.** The service makes no permission decision. Every guarded route names one object and checks one relation on it.
+1. **The gateway decides.** The service makes no permission decision. Every guarded route names one object and checks one relation on it. A route that needs a second condition has a second check at the gateway: LF staff is `member` on the platform team `team:lf-staff`.
 2. **Postgres is the source of truth.** Every relation below is derived from a row. The service publishes each change through its outbox, removals included, so OpenFGA follows Postgres after a short delay. A reconcile job publishes the current state again and removes what is left over.
 3. **Three new types, no more.** A type exists only where single objects need their own permissions. Everything else belongs to one of the three and is checked on it.
 4. **Project roles are the platform's.** EasyCLA reads the project's Manage and View roles. The only role EasyCLA adds on the project side is the CLA Maintainer.
@@ -69,6 +69,7 @@ An ICLA carries only `cla_group` and an acknowledgement carries only `ccla`. Tha
 Not in the model, on purpose:
 
 - **Repositories, CLA Managers, CLA Maintainers, approval lists, templates, activity.** They live inside a CLA Group or a CCLA and are checked on it.
+- **Connected GitHub organizations and GitLab groups.** One belongs to a foundation and serves every CLA Group of it, while each repository is in one CLA Group. So enabling a repository is checked on its CLA Group, and connecting, changing or removing the organization on the foundation's `project` (open question 11).
 - **Companies.** A company is the platform's `b2b_org`. EasyCLA keeps no company object of its own.
 - **`viewer`.** What a CLA Group shows to everyone (name, CLA types, documents) is public, so those routes need no check.
 
@@ -76,7 +77,7 @@ Not in the model, on purpose:
 
 | Object | Created by |
 |---|---|
-| `cla_group` | A caller with `writer_guard` on the project named in the request |
+| `cla_group` | A caller with `writer_guard` on the project named in the request, who is LF staff (`member` on `team:lf-staff`) |
 | `ccla` | The service, when DocuSign confirms the signature. Any signed-in user can start a CCLA for a company with a signing request (`/cla/me/signing_requests`), as today. The request is not an object in the model and gives no permission on anything |
 | `cla_signature` | The service, when DocuSign confirms a contributor's ICLA, or when a contributor acknowledges. Both start with a signing request |
 
@@ -89,7 +90,8 @@ Not in the model, on purpose:
 | `admin` | Manage role on the project, so `writer` |
 | `viewer` | View role on the project, so `auditor` |
 | `cla-manager`, for a company and a project | `manager` on the company's `ccla` for that CLA Group |
-| `cla-manager-designee` | No relation. It is the person who started a CCLA request |
+| `cla-manager-designee` | No relation. It is the person who started a CCLA signing request. Starting one needs only an LF login |
+| `lf-staff` | Membership of `team:lf-staff`, a second check at the gateway on the routes that are for LF staff only |
 | `cla-signatory` | No relation. The signatory signs in DocuSign |
 | `company-admin`, `contact` | Not EasyCLA's. They are roles on the company, held in `b2b_org`. As today, people who can view the company read its CCLAs, and people who can edit it can name the first CLA Manager of a CCLA that has none |
 | Any signed-in user, as a contributor | No relation. The `/cla/me` routes |
@@ -103,6 +105,7 @@ Differences from today, for the product owner to sign off:
 - **A CLA Manager's scope** becomes one CLA Group. Today it is one company and one project.
 - **A company's CLA data** is read only by people with a relation to that CCLA, to its company or to its CLA Group.
 - **Signing entities.** A CLA Manager can read the CCLAs of the other signing entities of the same company. Today the list of CLA Managers is per signing entity (see open question 9).
+- **My CLAs.** An imported signature that carries a GitHub or GitLab account shows for a person only after they have proven that account. Today a matching e-mail address is enough (see open question 1).
 
 ## What the service publishes
 
@@ -122,6 +125,8 @@ The Gerrit check's client is added to its team by the platform's team tooling, n
 These routes have no object to check. The service enforces the rule itself, and each one is listed in the route list.
 
 - **`/cla/me` routes.** Any signed-in user, acting only for themself.
+- **Requests to the CLA Managers of a CCLA.** Any signed-in user can ask to become a CLA Manager or to be approved. The request records the caller and gives no permission.
+- **Impersonated sessions.** Read-only. No write is accepted when LF staff view Self Serve as another user.
 - **Webhooks from GitHub, GitLab and DocuSign.** Public. The service verifies each call.
 - **Links from a pull request, a merge request or Gerrit.** They open the signing page in Self Serve and are not routes of the service.
 
@@ -129,16 +134,17 @@ These routes have no object to check. The service enforces the rule itself, and 
 
 | # | Question | Proposal | Who decides |
 |---|---|---|---|
-| 1 | Imported signatures mostly have no LF username, so they get no `signer` | Set it at import where the user record has a username or the auth service finds one. Set the rest when the person next proves the GitHub or GitLab account at `/cla/me/identities` | Architects, EasyCLA team |
+| 1 | Imported signatures mostly have no LF username, so they get no `signer` | Set it at import only where the stored username is confirmed at the auth service ([03](./03-data-inventory.md), open point 6). The rest is set on the person's call to `/cla/me`: for a record that carries one of the caller's proven GitHub or GitLab accounts, and by a verified e-mail address only for a record that has no account | Architects, EasyCLA team |
 | 2 | The `ccla` link on `b2b_org` is written by EasyCLA onto a type the member service owns | Follow the architect's direction. How it is published is open | Architects |
 | 3 | A CCLA whose CLA Managers have all left the company. They are still on its list, so nobody can name a first one | As today: not solved in the product, a support request. A staff action for it is tracked in linuxfoundation/lfx-self-serve#7074. A CCLA with an empty list is solved: people who can edit the company name the first CLA Manager | Product owner |
-| 4 | CSV and PDF exports are for LF staff in M4. The CLA Maintainer prototype shows them too | `auditor` on the group and membership of the LF staff team, until decided | Product owner |
-| 5 | "Only LF staff create a CLA Group" is a screen rule in M4 | Make it a real check: `writer_guard` on the project and membership of the LF staff team | Product owner |
-| 6 | A company that is not a `b2b_org` yet | Its `ccla` works without the company link. Its managers cannot open the Company Lens | EasyCLA team |
+| 4 | CSV and PDF exports are for LF staff in M4. The CLA Maintainer prototype shows them too | `auditor` on the group and `member` on `team:lf-staff`, until decided. Whether a single signed PDF keeps that limit is open too (open point 8 in [01](./01-route-list.md)) | Product owner |
+| 5 | Only LF staff create a CLA Group | `writer_guard` on the project and `member` on `team:lf-staff`, both checked at the gateway | Product owner |
+| 6 | A company that is not a `b2b_org` | A new CCLA is always signed for a `b2b_org`. An imported CCLA of a company the platform does not know keeps deciding pull request checks, without the company link. No Company Lens shows it | EasyCLA team |
 | 7 | Signature records in the search index hold names and e-mail addresses | Index them, readable by `auditor` only | Architects |
 | 8 | Type name `ccla` has no product prefix, unlike `cla_group` and `cla_signature` | Keep `ccla`, the architect's own name for it | Architects |
 | 9 | Signing entities. Today one Account can hold several company records, each with its own name, its own CCLA for the same CLA Group, its own CLA Managers and its own approval list (3,821 records for 3,354 Accounts in production). Is a `ccla` one signed agreement of one signing entity? Where does the signing entity name live once the company is only a `b2b_org`? May `cla_manager from b2b_org` read the CCLAs of the other signing entities of the Account? | Yes, one `ccla` per signing entity and CLA Group, each with its own managers and approval list. The name is EasyCLA's own data, kept with the CCLA ([04](./04-data-design.md), open point 1). Reading across signing entities: allow it, read-only, as one more difference for the product owner to sign off. The other way is to drop `cla_manager from b2b_org` from `auditor`, so that a CLA Manager sees only the CCLAs they manage | Product owner, architects |
 | 10 | The relation names `manager` and `maintainer` are names of positions. The platform prefers names that are not tied to a position | Keep them until the architects decide: `manager` is the name in the architect's direction of 2026-10-29 | Architects |
+| 11 | A connected GitHub organization or GitLab group serves every CLA Group of its foundation: 4 organizations have enabled repositories in several CLA Groups today, one of them in 13 | Guard connecting, changing and removing it by `writer_guard` on the foundation's `project`, as for creating a CLA Group, with no new type. Enabling a repository stays on its CLA Group | Architects |
 
 ## Running the model
 

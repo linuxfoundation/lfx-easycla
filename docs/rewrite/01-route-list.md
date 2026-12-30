@@ -11,11 +11,13 @@ The routes of the new service, and the routes of today's API that each one repla
 ## How to read it
 
 - **Paths of objects** are not under a service prefix. Each of the three object types has its own root path on the LFX API gateway, named after the type as on the other LFX services: `/cla_groups`, `/cclas` and `/cla_signatures`.
-- **Paths under `/cla`** are only for routes that act on no object: webhooks, the Gerrit login check, the template catalogue and the caller's own routes.
+- **Paths under `/cla`** are only for routes that act on none of the three: webhooks, the Gerrit login check, the template catalogue, the caller's own routes and the routes of a foundation.
 - **Nothing a browser opens is a route of the service.** Links, the page after the GitHub App is installed and every GitHub or GitLab login redirect end in Self Serve.
-- **Ids** are v2 ids (`uid`). Salesforce ids are not accepted.
+- **Ids.** A CLA Group, a CCLA and a signature keep the ids they have today. A project is named by its v2 project uid and a company by its `b2b_org` uid. No route takes a Salesforce project id.
 - **One route per action**, on the object it acts on.
 - **Lists come from the query service**, which shows a caller only the records they may see. The service offers single objects and the short lists that live inside one object.
+- **No write in an impersonated session.** When LF staff view Self Serve as another user, reads run as that user and no write is accepted. How it is refused is in the architecture document.
+- **Refusals** that a client must tell apart, such as a sanctioned company, have a stable code in the error body. The codes are fixed before Self Serve builds against them.
 - **Check** is what the gateway checks before the call reaches the service:
 
 | Check | Meaning |
@@ -23,6 +25,7 @@ The routes of the new service, and the routes of today's API that each one repla
 | public | No token needed |
 | signed in | Any signed-in user. The service acts only for the caller |
 | a relation | The caller must hold it on the object in the path |
+| a relation, and LF staff | Two checks at the gateway: the relation, then `member` on `team:lf-staff` |
 
 ## Public and machine routes
 
@@ -43,7 +46,7 @@ All are **signed in**, with no object to check. The service takes the identity f
 |---|---|---|
 | `GET /cla/me` | `GET /v2/user/{user_id}`, `GET /v4/user-from-token`, `POST` and `PUT /v3/users` | The caller's own contributor record: linked GitHub and GitLab accounts, e-mail addresses |
 | `POST /cla/me/identities/{provider}` | `GET /v2/user-from-session`, `GET /v4/gitlab/user/oauth/callback` | Takes the one-time code of a GitHub or GitLab login. Self Serve receives the redirect and checks the state it issued. The service exchanges the code itself and never accepts an account id |
-| `GET /cla/me/status/{cla_group_uid}` | `GET /v2/user/{user_id}/active-signature`, `GET /v2/user/{user_id}/project/{project_id}/last-signature`, `POST /v2/check-prepare-employee-signature`, `GET /v3/company/{companyID}/cla-group/{claGroupID}/org-lens`, `GET .../is-cla-manager-designee` | What the caller still needs for this CLA Group: an ICLA, an approval by the company, an acknowledgement |
+| `GET /cla/me/status/{cla_group_uid}` | `GET /v2/user/{user_id}/active-signature`, `GET /v2/user/{user_id}/project/{project_id}/last-signature`, `POST /v2/check-prepare-employee-signature`, `GET /v3/company/{companyID}/cla-group/{claGroupID}/org-lens`, `GET .../is-cla-manager-designee`, `GET /v3/company/signing-entity-name` | What the caller still needs for this CLA Group: an ICLA, an approval by the company, an acknowledgement. For the company the caller picks, it names the signing entities that have a signed CCLA for this CLA Group, so the contributor finds the right one without a lookup by name |
 | `POST /cla/me/signing_requests`, `GET /cla/me/signing_requests/{uid}` | `POST /v4/request-individual-signature`, `POST /v4/self-serve/prepare-sign`, `POST /v2/request-employee-signature`, `POST /v1/user/gerrit`, `POST /v4/self-serve/request-corporate-signature`, the two `.../cla-manager-designee` routes, `POST /v4/user/{userID}/invite-company-admin` | Starts an ICLA, an acknowledgement, or a CCLA for a company (sign it, or send it to a signatory). Uses the open envelope again, and creates none for someone who has signed. The signature or the CCLA exists only when signing is confirmed. An acknowledgement needs no DocuSign and is recorded at once |
 
 ## CLA Group routes
@@ -54,7 +57,7 @@ The check is on `cla_group:{uid}`.
 |---|---|---|---|
 | `GET /cla_groups/{uid}` | `GET /v2/project/{project_id}`, `GET /v4/cla-group/{claGroupID}/catalogue` | public | Return public fields only: name, CLA types, projects |
 | `GET /cla_groups/{uid}/documents/{type}` | `GET /v4/template/{claGroupID}/preview` | public | The ICLA or CCLA text as a PDF |
-| `POST /cla_groups` | `POST /v4/cla-group`, `POST /v4/cla-group/validate` | `writer_guard` on the `project` named in the request | Answer with the validation errors, so no separate validate route |
+| `POST /cla_groups` | `POST /v4/cla-group`, `POST /v4/cla-group/validate` | `writer_guard` on the `project` named in the request, and LF staff | Answer with the validation errors, so no separate validate route |
 | `PUT /cla_groups/{uid}` | `PUT /v4/cla-group/{claGroupID}` | `writer` | |
 | `PUT /cla_groups/{uid}/template` | `POST /v4/clagroup/{claGroupID}/template` | `writer` | |
 | `PUT`, `DELETE /cla_groups/{uid}/projects/{project_uid}` | `PUT .../enroll-projects`, `PUT .../unenroll-projects` | `writer` | Check that the project is under the group's foundation and in no other CLA Group |
@@ -62,13 +65,22 @@ The check is on `cla_group:{uid}`.
 | `PUT`, `DELETE /cla_groups/{uid}/maintainers/{username}` | New | `maintainer` | Say in the answer of the `PUT` whether the account was found. No lookup route before it |
 | `GET`, `PUT /cla_groups/{uid}/notifications` | New | `auditor`, `maintainer` | |
 | `GET /cla_groups/{uid}/repositories` | `GET /v4/project/{projectSFID}/github/organizations`, `.../github/repositories`, `.../gitlab/organizations`, `.../gitlab/repositories`, `GET .../gerrits` | `auditor` | GitHub organizations, GitLab groups and Gerrit instances with their repositories |
-| `POST /cla_groups/{uid}/github_organizations`; `PUT`, `DELETE .../{organization}` | `POST`, `PUT .../config`, `DELETE /v4/project/{projectSFID}/github/organizations...` | `maintainer` | Check that the project named in the request is in this group |
 | `PUT`, `DELETE /cla_groups/{uid}/github_repositories/{repository_id}` | `POST`, `DELETE /v4/project/{projectSFID}/github/repositories...` | `maintainer` | Enforce one repository, or stop |
-| `POST /cla_groups/{uid}/gitlab_groups`; `PUT`, `DELETE .../{group_id}`; `PUT /cla_groups/{uid}/gitlab_repositories` | The `/v4/project/{projectSFID}/gitlab/...` routes, `GET /v4/gitlab/oauth/callback` | `maintainer` | As for GitHub. The `POST` takes the one-time code of the GitLab login that Self Serve received, and the service exchanges it itself |
+| `PUT /cla_groups/{uid}/gitlab_repositories` | `PUT /v4/project/{projectSFID}/gitlab/repositories` | `maintainer` | As for GitHub |
 | `DELETE /cla_groups/{uid}/gerrit_instances/{gerrit_uid}` | `DELETE .../gerrits/{gerritID}` | `maintainer` | |
-| `GET /cla_groups/{uid}/activity` | `GET /v4/events/project/{projectSFID}`, `GET /v4/events/foundation/{foundationSFID}` | `auditor` | |
-| `GET /cla_groups/{uid}/exports/{name}` | The four `/v4/signatures/project/{claGroupID}/...` CSV and PDF routes, the two events CSV routes | `auditor`, and LF staff | See open point 3 |
+| `GET /cla_groups/{uid}/activity` | `GET /v4/events/project/{projectSFID}` | `auditor` | Every entry names its CLA Group, and the company when the change belongs to a CCLA or an acknowledgement |
+| `GET /cla_groups/{uid}/exports/{name}` | The four `/v4/signatures/project/{claGroupID}/...` CSV and PDF routes, the two events CSV routes | `auditor`, and LF staff | Signature lists and activity as CSV, signed PDFs in bulk. See open point 3 |
 | `GET /cla/templates`, `POST /cla/templates/preview` | `GET /v4/template`, `POST /v4/template/preview` | signed in | The catalogue of standard templates. It belongs to no CLA Group |
+
+## Foundation routes
+
+The check is on `project:{project_uid}`, the foundation. These routes reach every CLA Group of the foundation, so no single CLA Group can guard them.
+
+| Route | Replaces | Check | The service must also |
+|---|---|---|---|
+| `GET /cla/projects/{project_uid}/activity` | `GET /v4/events/foundation/{foundationSFID}` | `auditor_guard` | The activity of every CLA Group of the foundation, in one paged list |
+| `POST /cla/projects/{project_uid}/github_organizations`; `PUT`, `DELETE .../{organization}` | `POST`, `PUT .../config`, `DELETE /v4/project/{projectSFID}/github/organizations...` | `writer_guard`. See open point 7 | Connect an organization, change its settings (automatic enabling, branch protection) or remove it |
+| `POST /cla/projects/{project_uid}/gitlab_groups`; `PUT`, `DELETE .../{group_id}` | `POST /v4/project/{projectSFID}/gitlab/organizations`, `PUT .../gitlab/group/{gitLabGroupID}/config`, `DELETE .../gitlab/organization`, `GET /v4/gitlab/oauth/callback` | `writer_guard`. See open point 7 | As for GitHub. The `POST` takes the one-time code of the GitLab login that Self Serve received, and the service exchanges it itself |
 
 ## CCLA routes
 
@@ -111,7 +123,7 @@ The service publishes these records to the search index. It offers no list route
 | The ICLAs of a CLA Group | `GET /v4/cla-group/{claGroupID}/icla/signatures`, `GET /v4/signatures/project/{claGroupID}` | `cla_signature` | `auditor` |
 | A company's contributors | `GET .../corporate-contributors`, `GET .../contributors` | `cla_signature` | `auditor` |
 | A company's CCLAs; the CCLAs of a CLA Group | `GET .../active-cla-list`, `GET /v4/company/{companySFID}/project/{projectSFID}/cla`, `GET /v4/signatures/project/{claGroupID}` | `ccla` | `auditor` |
-| Companies | `GET /v3/organization/search`, `GET /v3/company/signing-entity-name`, `GET /v4/company/lookup`, `GET /v4/company/name/{companyName}`, `GET /v3` and `/v4/company/external/{companySFID}`, `GET /v4/company/{companyID}` | `b2b_org` | Not EasyCLA's record |
+| Companies | `GET /v3/organization/search`, `GET /v4/company/lookup`, `GET /v4/company/name/{companyName}`, `GET /v3` and `/v4/company/external/{companySFID}`, `GET /v4/company/{companyID}` | `b2b_org` | Not EasyCLA's record |
 
 ## Pages in Self Serve, not routes of the service
 
@@ -138,9 +150,11 @@ The service publishes these records to the search index. It offers no list route
 
 | # | Point | Proposal |
 |---|---|---|
-| 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The three webhooks are public, not guarded by a team. Keep them under `/cla`; the architects decide |
+| 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The three webhooks are public, not guarded by a team. The foundation routes are guarded by a `project`, which is not a type of this service, so they are under `/cla` too. Keep them there; the architects decide |
 | 2 | Today's Console shows a company's CLA Managers by name to a contributor who picks that company | Do not show them. `POST /cclas/{uid}/approval_requests` e-mails them. Product owner |
 | 3 | Exports | LF staff only until the product owner decides for CLA Maintainers |
-| 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object |
+| 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object. The activity of a whole foundation is one more route, on the foundation's `project` |
 | 5 | The caller's own routes | The platform allows them only for the caller's own profile and activity. A signing request is the caller's own activity, and it is not a CLA Group, a CCLA or a signature. The architects decide |
 | 6 | Signing entities | One Account can sign under several names, each with its own CCLA for the same CLA Group. See open question 9 in [02](./02-authorization-model.md) |
+| 7 | A connected GitHub organization or GitLab group serves every CLA Group of its foundation | Guard connecting, changing and removing it by `writer_guard` on the foundation's `project`, so a CLA Maintainer of one group cannot do it. See open question 11 in [02](./02-authorization-model.md). The architects decide |
+| 8 | In the Project Lens only LF staff download a single signed PDF today. The signer and the company read their own without that limit | Not decided. If the limit stays, that download needs a relation of its own, because one route has one rule. Product owner |

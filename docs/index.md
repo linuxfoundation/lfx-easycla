@@ -13,3 +13,5 @@ The work is tracked in the epic [lfx-self-serve#7354](https://github.com/linuxfo
 |---|---|
 | [Route list](rewrite/01-route-list.md) | The routes of the new service and the routes of today's API that each one replaces |
 | [Authorization model](rewrite/02-authorization-model.md) | The OpenFGA types and relations, and how today's roles map to them |
+| [Data inventory](rewrite/03-data-inventory.md) | Today's DynamoDB tables as they are in production, and what an import has to handle |
+| [Data design](rewrite/04-data-design.md) | The Postgres schema and the field mapping from today's tables |
