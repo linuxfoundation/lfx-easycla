@@ -13,6 +13,8 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 )
 
@@ -106,6 +108,22 @@ func aclEntries(it dynamo.Item) (usernames []string, github, gitlab string) {
 	return
 }
 
+// First-manager eligibility uses the stored list, before filtering unusable entries.
+func hasStoredACL(it dynamo.Item) bool {
+	switch v := it["signature_acl"].(type) {
+	case nil, *types.AttributeValueMemberNULL:
+		return false
+	case *types.AttributeValueMemberSS:
+		return len(v.Value) > 0
+	case *types.AttributeValueMemberL:
+		return len(v.Value) > 0
+	case *types.AttributeValueMemberS:
+		return v.Value != ""
+	default:
+		return true
+	}
+}
+
 // criteriaLists are the approval lists inside a CCLA row and the criteria they map to.
 var criteriaLists = []struct{ attr, criteria string }{
 	{"email_whitelist", "email"}, {"domain_whitelist", "email_domain"}, {"github_whitelist", "github_username"},
@@ -180,33 +198,6 @@ func convertCCLA(ctx context.Context, b *batch, it dynamo.Item) error {
 	if entityName == "" {
 		entityName = str(it, "signature_reference_name")
 	}
-	b.guarded(c.id,
-		`SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM cla_groups WHERE id = $1) THEN 'CLA Group not in Postgres'
-		             WHEN NOT EXISTS (SELECT 1 FROM signing_entities WHERE id = $2) THEN 'signing entity not in Postgres'
-		             WHEN $4 AND EXISTS (SELECT 1 FROM cclas c WHERE c.signing_entity_id = $2 AND c.cla_group_id = $1 AND c.approved AND c.id <> $3)
-		               THEN 'signed twice; current ' || (SELECT c.id::text FROM cclas c WHERE c.signing_entity_id = $2 AND c.cla_group_id = $1 AND c.approved AND c.id <> $3)
-		             ELSE '' END`,
-		[]any{c.groupID, entityID, c.id, c.approved},
-		`INSERT INTO cclas (id, cla_group_id, signing_entity_id, document_major_version, document_minor_version, signed_on,
-		   signing_entity_name, signatory_name, signer_docusign_name, docusign_envelope_id, signed_document_key, approved,
-		   auto_create_ecla, embargo_acked, invalidated_on, invalidated_by, invalidation_reason, invalidation_note,
-		   created_on_is_approximate, note, created_on, updated_on)
-		 VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, (SELECT signing_entity_name FROM signing_entities WHERE id = $3)), $8, $9, $10, $11, $12,
-		   $13, $14, $15, $16, $17, $18, $19, $20, COALESCE($21, NOW()), COALESCE($22, $21, NOW()))
-		 ON CONFLICT (id) DO UPDATE SET cla_group_id = EXCLUDED.cla_group_id, signing_entity_id = EXCLUDED.signing_entity_id,
-		   document_major_version = EXCLUDED.document_major_version, document_minor_version = EXCLUDED.document_minor_version,
-		   signed_on = EXCLUDED.signed_on, signing_entity_name = EXCLUDED.signing_entity_name, signatory_name = EXCLUDED.signatory_name,
-		   signer_docusign_name = EXCLUDED.signer_docusign_name, docusign_envelope_id = EXCLUDED.docusign_envelope_id,
-		   signed_document_key = EXCLUDED.signed_document_key, approved = EXCLUDED.approved, auto_create_ecla = EXCLUDED.auto_create_ecla,
-		   embargo_acked = EXCLUDED.embargo_acked, invalidated_on = EXCLUDED.invalidated_on, invalidated_by = EXCLUDED.invalidated_by,
-		   invalidation_reason = EXCLUDED.invalidation_reason, invalidation_note = EXCLUDED.invalidation_note,
-		   created_on_is_approximate = EXCLUDED.created_on_is_approximate, note = EXCLUDED.note,
-		   created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
-		c.id, c.groupID, entityID, c.majorVersion, c.minorVersion, c.signedOn, nullable(entityName), nullable(str(it, "signatory_name")),
-		nullable(str(it, "user_docusign_name")), c.envelope, "contract-group/"+c.groupID+"/ccla/"+entityID+"/"+c.id+".pdf", c.approved,
-		boolean(it, "auto_create_ecla", false), c.embargo, c.invalidatedOn, c.invalidatedBy, c.reason, c.invNote,
-		c.createdApprox, c.note, c.createdOn, c.updatedOn)
-
 	managers, _, _ := aclEntries(it)
 	usernames := make([]string, 0, len(managers))
 	var invalid []string
@@ -221,6 +212,34 @@ func convertCCLA(ctx context.Context, b *batch, it dynamo.Item) error {
 		}
 		usernames = append(usernames, u)
 	}
+	b.guarded(c.id,
+		`SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM cla_groups WHERE id = $1) THEN 'CLA Group not in Postgres'
+		             WHEN NOT EXISTS (SELECT 1 FROM signing_entities WHERE id = $2) THEN 'signing entity not in Postgres'
+		             WHEN $4 AND EXISTS (SELECT 1 FROM cclas c WHERE c.signing_entity_id = $2 AND c.cla_group_id = $1 AND c.approved AND c.id <> $3)
+		               THEN 'signed twice; current ' || (SELECT c.id::text FROM cclas c WHERE c.signing_entity_id = $2 AND c.cla_group_id = $1 AND c.approved AND c.id <> $3)
+		             ELSE '' END`,
+		[]any{c.groupID, entityID, c.id, c.approved},
+		`INSERT INTO cclas (id, cla_group_id, signing_entity_id, document_major_version, document_minor_version, signed_on,
+		   signing_entity_name, signatory_name, signer_docusign_name, docusign_envelope_id, signed_document_key, approved,
+		   auto_create_ecla, embargo_acked, invalidated_on, invalidated_by, invalidation_reason, invalidation_note,
+		   created_on_is_approximate, note, created_on, updated_on, first_manager_requires_support)
+		 VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, (SELECT signing_entity_name FROM signing_entities WHERE id = $3)), $8, $9, $10, $11, $12,
+		   $13, $14, $15, $16, $17, $18, $19, $20, COALESCE($21, NOW()), COALESCE($22, $21, NOW()), $23)
+		 ON CONFLICT (id) DO UPDATE SET cla_group_id = EXCLUDED.cla_group_id, signing_entity_id = EXCLUDED.signing_entity_id,
+		   document_major_version = EXCLUDED.document_major_version, document_minor_version = EXCLUDED.document_minor_version,
+		   signed_on = EXCLUDED.signed_on, signing_entity_name = EXCLUDED.signing_entity_name, signatory_name = EXCLUDED.signatory_name,
+		   signer_docusign_name = EXCLUDED.signer_docusign_name, docusign_envelope_id = EXCLUDED.docusign_envelope_id,
+		   signed_document_key = EXCLUDED.signed_document_key, approved = EXCLUDED.approved, auto_create_ecla = EXCLUDED.auto_create_ecla,
+		   embargo_acked = EXCLUDED.embargo_acked, invalidated_on = EXCLUDED.invalidated_on, invalidated_by = EXCLUDED.invalidated_by,
+		   invalidation_reason = EXCLUDED.invalidation_reason, invalidation_note = EXCLUDED.invalidation_note,
+		   created_on_is_approximate = EXCLUDED.created_on_is_approximate, note = EXCLUDED.note,
+		   created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on,
+		   first_manager_requires_support = EXCLUDED.first_manager_requires_support`,
+		c.id, c.groupID, entityID, c.majorVersion, c.minorVersion, c.signedOn, nullable(entityName), nullable(str(it, "signatory_name")),
+		nullable(str(it, "user_docusign_name")), c.envelope, "contract-group/"+c.groupID+"/ccla/"+entityID+"/"+c.id+".pdf", c.approved,
+		boolean(it, "auto_create_ecla", false), c.embargo, c.invalidatedOn, c.invalidatedBy, c.reason, c.invNote,
+		c.createdApprox, c.note, c.createdOn, c.updatedOn, len(usernames) == 0 && hasStoredACL(it))
+
 	if len(invalid) > 0 {
 		b.warn(c.id, "manager has no LF account", strings.Join(invalid, ", "))
 	}

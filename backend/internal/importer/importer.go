@@ -148,7 +148,7 @@ func (im *Importer) Run(ctx context.Context) (reports []Report, err error) {
 			return nil, errors.New("another EasyCLA import is running")
 		}
 		var ready bool
-		if err := im.conn.QueryRow(ctx, `SELECT current_schema()='easycla' AND version>=3 AND NOT dirty
+		if err := im.conn.QueryRow(ctx, `SELECT current_schema()='easycla' AND version>=4 AND NOT dirty
               AND current_setting('track_counts')='on' FROM public.easycla_schema_migrations`).Scan(&ready); err != nil {
 			return nil, fmt.Errorf("check schema: %w", err)
 		}

@@ -139,7 +139,7 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 | `date_created` | `cclas`: `created_on`; `signatures`: `created_on` |  |
 | `approx_date_created` | `cclas`: `created_on`, `created_on_is_approximate`; `signatures`: `created_on`, `created_on_is_approximate` | used when `date_created` is missing, with the flag set |
 | `date_modified` | `cclas`: `updated_on`; `signatures`: `updated_on` |  |
-| `signature_acl` | `ccla_managers`: `username`; `signatures`: `signed_via`, `signer_github_id` | CCLA rows: one row per entry that the auth service knows as an LF account, read from a string set or a list; 460 of the 4,344 entries on approved CCLAs are no LF account, they get no row and are listed (291 approved CCLAs are then without a CLA Manager, next to the 145 with no list). Other rows: a `github:` or `gitlab:` entry gives `signed_via`, and the number in `github:<id>` gives `signer_github_id` when `user_github_id` is missing |
+| `signature_acl` | `ccla_managers`: `username`, `cclas`: `first_manager_requires_support`, `signatures`: `signed_via`, `signer_github_id` | CCLAs keep one manager per confirmed LF account. The import reports unconfirmed names. In the original inventory, 460 of 4,344 entries on approved CCLAs had no LF account. That left 291 CCLAs with only unconfirmed names and 145 with an empty list. Other rows: a `github:` or `gitlab:` entry gives `signed_via`, and the number in `github:<id>` gives `signer_github_id` when `user_github_id` is missing |
 | `signatory_name` | `cclas`: `signatory_name` | the signatory named when the CCLA was requested |
 | `signing_entity_name` | `cclas`: `signing_entity_name` | the name as it was signed; present on 1,142 of the 3,229 signed CCLAs, then `signature_reference_name`, then the signing entity's name |
 | `auto_create_ecla` | `cclas`: `auto_create_ecla` |  |
@@ -162,6 +162,8 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 | `github_org_whitelist` | `approval_list_entries`: `criteria`, `value`, `active` | as `email_whitelist`, criteria `github_org` |
 | `gitlab_username_approval_list` | `approval_list_entries`: `criteria`, `value`, `active` | as `email_whitelist`, criteria `gitlab_username` |
 | `signature_reference_name` | `cclas`: `signing_entity_name` | second choice for the signing entity name of a CCLA: the company name copied when the CCLA was requested |
+
+[Migration 004](../../backend/db/migrations/004_first_manager_support.up.sql) adds `cclas.first_manager_requires_support`. The import sets it for a nonempty list with no confirmed LF account. An empty list or any confirmed manager leaves it false. The first-manager route returns 409 if the flag is true or a manager exists. Support clears the flag when it assigns a verified manager. The check survives cleanup of import warnings.
 
 Not imported:
 

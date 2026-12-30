@@ -214,6 +214,43 @@ func TestDocumentsWithoutDateKeepDistinctIDs(t *testing.T) {
 	}
 }
 
+func TestFirstManagerRequiresSupport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		acl  types.AttributeValue
+		want bool
+	}{
+		{"absent", nil, false},
+		{"empty", &types.AttributeValueMemberL{}, false},
+		{"null", &types.AttributeValueMemberNULL{Value: true}, false},
+		{"malformed", n("1"), true},
+		{"confirmed", s("alice"), false},
+		{"mixed", &types.AttributeValueMemberSS{Value: []string{"missing", "alice"}}, false},
+		{"unconfirmed", &types.AttributeValueMemberSS{Value: []string{"missing"}}, true},
+		{"duplicate", &types.AttributeValueMemberL{Value: []types.AttributeValue{s("missing"), s("missing")}}, true},
+		{"provider only", s("github:1001"), true},
+		{"unusable entry", &types.AttributeValueMemberL{Value: []types.AttributeValue{s("")}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := sampleData().rows["signatures"][1]
+			if tc.acl == nil {
+				delete(it, "signature_acl")
+			} else {
+				it["signature_acl"] = tc.acl
+			}
+			b := newBatch("dev/signatures:ccla")
+			b.plan.accounts["alice"] = &platform.Account{Username: "alice"}
+			if err := convertCCLA(t.Context(), b, it); err != nil {
+				t.Fatal(err)
+			}
+			args := b.writes[0].args
+			if got := args[len(args)-1]; got != tc.want {
+				t.Errorf("first_manager_requires_support = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConvertCCLAWritesManagersAndLists(t *testing.T) {
 	it := dynamo.Item{
 		"signature_id": s("cc1aaaaa-0000-4000-8000-000000000001"), "signature_type": s("ccla"), "signature_reference_type": s("company"),

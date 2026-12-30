@@ -345,7 +345,7 @@ func (s *signatureCheck) compare(dst *signatureSet, it dynamo.Item) error {
 		check("signing_entity_name", cmp.Or(str(it, "signing_entity_name"), str(it, "signature_reference_name"), s.entities[ref]))
 		check("signatory_name", nullable(str(it, "signatory_name")))
 		check("auto_create_ecla", boolean(it, "auto_create_ecla", false))
-		s.checkLists(it, id)
+		check("first_manager_requires_support", s.checkLists(it, id))
 	} else {
 		check("user_id", user)
 		if ack {
@@ -404,7 +404,8 @@ func checkSigner(it dynamo.Item, check func(string, any)) {
 	check("signed_via", nullable(via))
 }
 
-func (s *signatureCheck) checkLists(it dynamo.Item, id string) {
+func (s *signatureCheck) checkLists(it dynamo.Item, id string) (requiresSupport bool) {
+	requiresSupport = hasStoredACL(it)
 	names, _, _ := aclEntries(it)
 	seen := map[string]bool{}
 	for _, name := range names {
@@ -415,6 +416,9 @@ func (s *signatureCheck) checkLists(it dynamo.Item, id string) {
 		k := [2]string{id, name}
 		if s.managers[k] == s.invalidManagers[k] {
 			s.difference("manager assignment", 1)
+		}
+		if s.managers[k] {
+			requiresSupport = false
 		}
 		delete(s.managers, k)
 	}
@@ -430,4 +434,5 @@ func (s *signatureCheck) checkLists(it dynamo.Item, id string) {
 		}
 		delete(s.approvals, k)
 	}
+	return requiresSupport
 }

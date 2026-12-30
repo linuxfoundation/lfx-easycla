@@ -317,6 +317,32 @@ func TestPostgresImport(t *testing.T) {
 	}
 	check("SELECT count(*)=1 FROM ccla_managers")
 	check("SELECT count(*)=2 FROM signatures")
+	check("SELECT NOT first_manager_requires_support FROM cclas WHERE id=$1", uid(11))
+	recheck := Options{UserCheckTTL: 24 * time.Hour}
+	ccla := f.rows["signatures"][1]
+	original := ccla["signature_acl"]
+	ccla["signature_acl"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{s("missing"), s("other")}}
+	run(recheck, "")
+	check("SELECT first_manager_requires_support FROM cclas WHERE id=$1", uid(11))
+	check("SELECT count(*)=0 FROM ccla_managers")
+	check("SELECT count(*)=1 FROM import_quarantine WHERE source_id=$1 AND warning AND reason='manager has no LF account'", uid(11))
+	if replay := run(recheck, ""); replay[4].Changes["cclas"] != (Changes{}) {
+		t.Errorf("unchanged CCLA updated on replay: %+v", replay[4].Changes)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := Verify(ctx, conn.Conn(), f, "dev", nil)
+	conn.Release()
+	if err != nil || len(report.Differences) != 0 {
+		t.Fatalf("unconfirmed managers: %+v, %v", report, err)
+	}
+	ccla["signature_acl"] = original
+	run(recheck, "")
+	check("SELECT NOT first_manager_requires_support FROM cclas WHERE id=$1", uid(11))
+	check("SELECT count(*)=1 FROM ccla_managers")
+
 	f.rows["users"][0]["user_github_id"] = n("0")
 	f.rows["users"][0]["user_gitlab_id"] = s("-1")
 	f.rows["users"][1]["user_github_id"] = n("0")
@@ -470,6 +496,7 @@ func TestPostgresImport(t *testing.T) {
 	}
 	run(Options{Tables: []string{"signatures:ccla", "approvals"}}, "")
 	check("SELECT count(*)=0 FROM ccla_managers")
+	check("SELECT NOT first_manager_requires_support FROM cclas WHERE id=$1", uid(11))
 	check("SELECT count(*)=1 AND bool_and(id=$1 AND active) FROM approval_list_entries WHERE criteria='email_domain'", uid(24))
 	for _, i := range []int{40, 41} {
 		f.rows["signatures"] = append(f.rows["signatures"], dynamo.Item{

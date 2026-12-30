@@ -106,6 +106,15 @@ func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture
 	if _, err := Verify(ctx, conn.Conn(), changed, "dev", nil); err == nil {
 		t.Fatal("accepted interrupted scan")
 	}
+	if _, err := pool.Exec(ctx, "UPDATE cclas SET first_manager_requires_support=true WHERE id=$1", uid(11)); err != nil {
+		t.Fatal(err)
+	}
+	if p := verify(f, nil); p.Differences["signatures:ccla: field first_manager_requires_support"] != 1 {
+		t.Errorf("incorrect first manager block went undetected: %v", p.Differences)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE cclas SET first_manager_requires_support=false WHERE id=$1", uid(11)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE user_identities SET external_id=0 WHERE external_id=42`); err != nil {
 		t.Fatal(err)
 	}
