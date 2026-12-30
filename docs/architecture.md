@@ -298,7 +298,7 @@ The service adds no user-facing component. It never forwards the gateway JWT to 
 | Read-only role in the EasyCLA account | Import | Short-lived tokens | No stored secret. Removed after the switch |
 | None for NATS | Publishing and lookups inside the cluster | | The platform's NATS has no per-client credentials today |
 
-Every call to a provider or a platform service is made with the service's own authority, never with a user's token. The one exception is a connected GitLab group: its token is the one that the person who connected the group granted, and it is used only for that group. A user's identity is passed to another service only as data, for example the recipient of an e-mail.
+Every call to a provider or a platform service is made with the service's own authority, never with an LF user's token. Two provider tokens come from a person. The token of a GitHub or GitLab login while signing is used for the two reads of that flow and then revoked. The token of a connected GitLab group is the one that the person who connected the group granted, and it is used only for that group. A user's identity is passed to another service only as data, for example the recipient of an e-mail.
 
 ## Authorization model
 
@@ -593,7 +593,7 @@ Why the service keeps contributor records: the check on a pull request must deci
 
 - **Not stored:** LF access, ID or refresh tokens; GitHub and GitLab user tokens from a login; webhook secrets, provider keys and client secrets (they are in the secret store).
 - **User key.** The LF username, which is the principal in the gateway JWT. A contributor imported without one gets it on `PUT /cla/me`: the service attaches the caller's username to an imported record that carries one of the caller's proven GitHub or GitLab accounts. A record with no account, only an e-mail address, is attached when the caller's LF account holds that address as verified. A record that has an account is never attached by an e-mail address: the username makes the record, with the accounts on it, the person's own, and an address does not prove an account. A login name alone attaches nothing, because the name can belong to another person by now. The acknowledgements imported with only a GitHub login name stay without a username: the person acknowledges again when they next contribute, and attaching the old record is a support request. Self Serve sends it when a person opens My CLAs, and never in an impersonated session. The records appear in the list once the `signer` grant is applied, shortly after.
-- **Deletion.** A signature is never deleted through the API. It can be invalidated, with a reason, and stays as a record. Removing a CLA Manager, a CLA Maintainer, an approval list entry or a repository removes its relations and its index record.
+- **Deletion.** A signature is never deleted through the API. It can be invalidated, with a reason, and stays as a record. Removing a CLA Manager or a CLA Maintainer removes that person's relation. An approval list entry and a repository have no relation and no index record of their own: removing one changes the service's data, and the acknowledgements that the entry covered are indexed again.
 - **Backfill.** The import, once. Relations and index records are rebuilt by the reconcile job.
 - **Provisioning.** The database is on the platform's shared Postgres instance, with common platform backup and retention. The database, the bucket and the IAM roles are provisioned with the platform's infrastructure code.
 
