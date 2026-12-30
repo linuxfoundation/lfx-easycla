@@ -29,6 +29,7 @@ type fixture struct {
 	interrupt, unavailable  string
 	authError, projectError error
 	orgError                error
+	onAccount               func()
 	orgCalls                int
 	noOrg                   bool
 }
@@ -44,6 +45,9 @@ func (f *fixture) B2BOrg(_ context.Context, id string) (string, error) {
 }
 
 func (f *fixture) Account(_ context.Context, name string) (*platform.Account, error) {
+	if f.onAccount != nil {
+		f.onAccount()
+	}
 	if f.authError != nil {
 		return nil, f.authError
 	}
@@ -262,6 +266,27 @@ func TestPostgresImport(t *testing.T) {
 	if replay := run(warm, ""); replay[0].UserChecks.Reused != 3 {
 		t.Fatal("preparation repeated existing checks")
 	}
+	// The first source row needs a directory call. Model the other two
+	// decisions expiring during that call, without sleeping or extending them.
+	f.authError = nil
+	if _, err := pool.Exec(ctx, `UPDATE import_user_checks SET checked_on=NOW()-INTERVAL '25 hours' WHERE source_id=$1`, uid(4)); err != nil {
+		t.Fatal(err)
+	}
+	f.onAccount = func() {
+		if _, err := pool.Exec(ctx, `UPDATE import_user_checks SET checked_on=NOW()-INTERVAL '25 hours'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retry := run(warm, "")[0].UserChecks
+	f.onAccount = nil
+	if retry.Reused != 2 || retry.Matched != 2 || retry.Mismatch != 1 {
+		t.Fatalf("slow lookup delayed cache checks: %+v", retry)
+	}
+	check(`SELECT count(*)=2 FROM import_user_checks WHERE checked_on < NOW()-INTERVAL '24 hours'`)
+	if retry := run(warm, "")[0].UserChecks; retry.Reused != 1 {
+		t.Fatalf("expired decisions reused on next run: %+v", retry)
+	}
+	f.authError = errors.New("account request")
 	// Prechecked signers cannot bypass a live check for a manager.
 	run(Options{Clean: true, UserCheckTTL: 24 * time.Hour}, "account request")
 	f.authError = nil

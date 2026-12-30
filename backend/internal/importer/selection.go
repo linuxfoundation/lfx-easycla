@@ -353,6 +353,40 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 	}
 
 	byName := map[string][]dynamo.Item{}
+	record := func(it dynamo.Item, u userChoice, verdict string) {
+		switch verdict {
+		case "missing":
+			s.checks.Missing++
+			u.reason = "LF account not confirmed"
+		case "mismatch":
+			s.checks.Mismatch++
+			u.reason = "LF account does not match email or GitHub"
+		case "matched":
+			s.checks.Matched++
+			u.username = str(it, "lf_username")
+			byName[u.username] = append(byName[u.username], it)
+		}
+		s.candidates[u.id] = u
+		if len(s.candidates)%500 == 0 {
+			im.log.Info("user selection", "referenced", len(s.candidates), "accounts_checked", len(s.accounts), "checks_reused", s.checks.Reused)
+		}
+	}
+	lookup := func(it dynamo.Item, u userChoice) error {
+		verdict, err := im.checkUser(ctx, it, u)
+		if err != nil {
+			return err
+		}
+		record(it, u, verdict)
+		return nil
+	}
+
+	// Check the cache before waiting for any rate-limited account reads.
+	// Otherwise each expired entry can delay the next one until it expires too.
+	type pendingUser struct {
+		item   dynamo.Item
+		choice userChoice
+	}
+	var pending []pendingUser
 	if err := im.projection(ctx, "users", "user_id lf_username user_github_id user_github_username user_gitlab_id user_gitlab_username user_emails lf_email date_created date_modified", func(it dynamo.Item) error {
 		id, name := uuidStr(it, "user_id"), str(it, "lf_username")
 		if id == "" {
@@ -373,35 +407,32 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 		_, hasGitHub := num(it, "user_github_id")
 		_, hasGitLab := num(it, "user_gitlab_id")
 		u := userChoice{id: id, loginOnly: !hasGitHub && !hasGitLab && str(it, "user_github_username") != ""}
-		if name != "" {
-			u.evidence = s.identityHash(it)
-			verdict, reused, err := im.checkUser(ctx, it, id, name, emails, u.evidence)
-			if err != nil {
-				return err
-			}
-			if reused {
-				s.checks.Reused++
-			}
-			switch verdict {
-			case "missing":
-				s.checks.Missing++
-				u.reason = "LF account not confirmed"
-			case "mismatch":
-				s.checks.Mismatch++
-				u.reason = "LF account does not match email or GitHub"
-			case "matched":
-				s.checks.Matched++
-				u.username = name
-				byName[name] = append(byName[name], it)
-			}
+		if name == "" {
+			record(it, u, "")
+			return nil
 		}
-		s.candidates[id] = u
-		if len(s.candidates)%500 == 0 {
-			im.log.Info("user selection", "referenced", len(s.candidates), "accounts_checked", len(s.accounts), "checks_reused", s.checks.Reused)
+		u.evidence = s.identityHash(it)
+		if im.opts.UserCheckTTL == 0 {
+			return lookup(it, u)
 		}
+		verdict, err := im.cachedUser(ctx, u)
+		if errors.Is(err, pgx.ErrNoRows) {
+			pending = append(pending, pendingUser{it, u})
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s.checks.Reused++
+		record(it, u, verdict)
 		return nil
 	}); err != nil {
 		return err
+	}
+	for _, user := range pending {
+		if err := lookup(user.item, user.choice); err != nil {
+			return err
+		}
 	}
 	im.log.Info("user selection done", "referenced", len(s.candidates), "accounts_checked", len(s.accounts), "checks_reused", s.checks.Reused)
 	if im.opts.PrepareUsers {
@@ -504,26 +535,26 @@ func (s *selection) identityHash(it dynamo.Item) [sha256.Size]byte {
 
 // A restarted rehearsal can reuse the verdict only for the exact same
 // evidence. Manager and requester checks always use the live directory.
-func (im *Importer) checkUser(ctx context.Context, it dynamo.Item, id, name string, emails []string, digest [sha256.Size]byte) (string, bool, error) {
+func (im *Importer) cachedUser(ctx context.Context, u userChoice) (string, error) {
 	if err := im.checkSession(ctx); err != nil {
-		return "", false, err
+		return "", err
 	}
-	ttl := im.opts.UserCheckTTL
 	var verdict string
-	if ttl > 0 {
-		err := im.conn.QueryRow(ctx, `SELECT verdict FROM import_user_checks
-            WHERE source_id=$1 AND input_hash=$2 AND checked_on>=NOW()-$3*INTERVAL '1 second'`, id, digest[:], ttl.Seconds()).Scan(&verdict)
-		if err == nil {
-			return verdict, true, nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return "", false, err
-		}
+	err := im.conn.QueryRow(ctx, `SELECT verdict FROM import_user_checks
+            WHERE source_id=$1 AND input_hash=$2 AND checked_on>=NOW()-$3*INTERVAL '1 second'`, u.id, u.evidence[:], im.opts.UserCheckTTL.Seconds()).Scan(&verdict)
+	return verdict, err
+}
+
+func (im *Importer) checkUser(ctx context.Context, it dynamo.Item, u userChoice) (string, error) {
+	if err := im.checkSession(ctx); err != nil {
+		return "", err
 	}
-	a, err := im.plan.account(ctx, name)
+	a, err := im.plan.account(ctx, str(it, "lf_username"))
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
+	emails := append(stringList(it, "user_emails"), str(it, "lf_email"))
+	var verdict string
 	switch {
 	case a == nil:
 		verdict = "missing"
@@ -532,11 +563,11 @@ func (im *Importer) checkUser(ctx context.Context, it dynamo.Item, id, name stri
 	default:
 		verdict = "mismatch"
 	}
-	if ttl > 0 {
+	if im.opts.UserCheckTTL > 0 {
 		_, err = im.conn.Exec(ctx, `INSERT INTO import_user_checks(source_id,input_hash,verdict) VALUES($1,$2,$3)
-            ON CONFLICT(source_id) DO UPDATE SET input_hash=EXCLUDED.input_hash,verdict=EXCLUDED.verdict,checked_on=NOW()`, id, digest[:], verdict)
+            ON CONFLICT(source_id) DO UPDATE SET input_hash=EXCLUDED.input_hash,verdict=EXCLUDED.verdict,checked_on=NOW()`, u.id, u.evidence[:], verdict)
 	}
-	return verdict, false, err
+	return verdict, err
 }
 
 func compareUser(a, b dynamo.Item) int {

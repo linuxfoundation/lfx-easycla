@@ -31,7 +31,7 @@ make migrate
 make import ARGS="--prepare-users --user-check-ttl=24h"
 ```
 
-Preparation writes only import bookkeeping. Check the completed `users:checks` report. The optional cache holds the source user ID, a fingerprint of the matching inputs, a decision and its time. No account profiles are stored. Repeat the command to resume. Entries are reusable only with identical evidence and a matching stage, within the requested age (1 second to 24 hours). Changed, new or expired evidence requires a live lookup. Managers and requesters are checked in the current run. A lookup error stops the run.
+Preparation writes only import bookkeeping. Check the completed `users:checks` report. The optional cache holds the source user ID, a fingerprint of the matching inputs, a decision and its time. No account profiles are stored. Repeat the command to resume. Entries are reusable only with identical evidence and a matching stage, within the requested age (1 second to 24 hours). The importer checks the age and fingerprint during signer selection, before it queues live lookups for changed, new or expired evidence. Reusing a decision never refreshes its timestamp. Managers and requesters are checked in the current run. A lookup error stops the run.
 
 After stopping all legacy writers and confirming the target can be emptied, run the clean load and a replay. Omit the TTL to check every signer afresh. Watch the clock if reusing the checks, since the oldest may expire before the replay.
 
