@@ -208,7 +208,7 @@ The service serves no collection of its three types. The CLA Groups, CCLAs and s
 
 ### Public routes
 
-Five routes need no login. Two only read: a CLA Group's public fields and the text of its CLA documents. The public fields are its name, the CLA types it offers and its projects. They hold no personal data. The two routes return nothing else and change nothing. The other three are the webhooks, all for machines, and the rest of this section is about them. Nothing a browser opens is a route of the service: links in pull requests and e-mails, the page GitHub shows after the App is installed, and every OAuth redirect end in Self Serve.
+Five routes need no login. Two only read: a CLA Group's public fields and the text of its CLA documents. The public fields are its name and description, the CLA types it offers with their switches, and its projects. They hold no personal data. The two routes return nothing else and change nothing. The other three are the webhooks, all for machines, and the rest of this section is about them. Nothing a browser opens is a route of the service: links in pull requests and e-mails, the page GitHub shows after the App is installed, and every OAuth redirect end in Self Serve.
 
 For a webhook the Heimdall rule runs `anonymous_authenticator` and `allow_all`. No user is authenticated and no gateway JWT is created, so the service has no principal on these routes and never reads one. Every path of the service is listed explicitly in its RuleSet, so no route depends on the gateway's default rule. The request body limit is set per route, because a GitHub event can be large. The two public reads use the same rule as other public reads on the platform: a token is accepted when it is sent, and none is required.
 
@@ -344,7 +344,7 @@ Three relations are added to the existing `b2b_org` type:
 | | | `auditor` | People with the View role on any project of the group, and everyone above | Read the group's repositories, signatures and activity |
 | `ccla` | One signed corporate CLA: of one signing entity of a company, for one CLA Group | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
 | | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, the people who can view or edit the company, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
-| | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. Nothing else |
+| | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. It is also part of `auditor`, so the same people read the CCLA |
 | `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers; the My CLAs list |
 | | | `writer` | ICLA: the group's maintainers. Acknowledgement: the CCLA's managers | Invalidate it |
 | | | `auditor` | The signer, and the auditors of its CLA Group or CCLA | Read it and download the signed PDF |
