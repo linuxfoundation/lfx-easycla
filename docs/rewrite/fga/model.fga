@@ -56,10 +56,11 @@ type ccla
     define b2b_org: [b2b_org]
     # The CLA Managers of this CCLA, added by name.
     define manager: [user]
-    # As today, people who can view the company read its CCLAs.
+    # People who can view or edit the company read its CCLAs.
     define auditor: manager or first_manager_guard or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
-    # People who can edit the company. Checked on one route only: naming the
-    # first CLA Manager of a CCLA that has none.
+    # People who can edit the company. As a guard it is checked on one route
+    # only: naming the first CLA Manager of a CCLA that has none. It is also
+    # part of auditor above, so the same people read the CCLA.
     define first_manager_guard: writer from b2b_org
 
 # An individual CLA, or an employee's acknowledgement under a CCLA.

@@ -57,7 +57,7 @@ The check is on `cla_group:{uid}`.
 
 | Route | Replaces | Check | The service must also |
 |---|---|---|---|
-| `GET /cla_groups/{uid}` | `GET /v2/project/{project_id}`, `GET /v4/cla-group/{claGroupID}/catalogue` | public | Return public fields only: name, CLA types, projects |
+| `GET /cla_groups/{uid}` | `GET /v2/project/{project_id}`, `GET /v4/cla-group/{claGroupID}/catalogue` | public | Return the group's own fields, which are all public: its name and description, the CLA types it offers with their switches, and its projects. They are also everything that `PUT /cla_groups/{uid}` replaces, so this read carries the ETag |
 | `GET /cla_groups/{uid}/documents/{type}` | `GET /v4/template/{claGroupID}/preview` | public | The ICLA or CCLA text as a PDF |
 | `POST /cla_groups` | `POST /v4/cla-group`, `POST /v4/cla-group/validate` | `writer_guard` on the `project` named in the request, and LF staff | Answer with the validation errors, so no separate validate route |
 | `PUT /cla_groups/{uid}` | `PUT /v4/cla-group/{claGroupID}` | `writer` | |

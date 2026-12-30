@@ -55,8 +55,8 @@ Three relations are added to the existing `b2b_org` type, following the architec
 | | | `maintainer` | The group's CLA Maintainers, and its writers | Repositories, invalidate an ICLA, add and remove CLA Maintainers, notification switches |
 | | | `auditor` | People who can view any project of the group, and everyone above | Read the group's repositories, signatures and activity |
 | `ccla` | One signed corporate CLA: of one signing entity of a company, for one CLA Group (see open question 9) | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
-| | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, the people who can view the company, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
-| | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. Nothing else |
+| | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, the people who can view or edit the company, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
+| | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. It is also part of `auditor`, so the same people read the CCLA |
 | `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers |
 | | | `writer` | ICLA: the group's maintainers. Acknowledgement: the CCLA's managers | Invalidate it |
 | | | `auditor` | The signer, and the auditors of its CLA Group or CCLA | Read it and download the signed PDF |
