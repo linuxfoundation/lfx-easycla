@@ -1,0 +1,324 @@
+// Copyright The Linux Foundation and each contributor to LFX.
+// SPDX-License-Identifier: MIT
+
+package importer
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	gomaps "maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
+)
+
+// Verification holds aggregate results for a complete import.
+type Verification struct {
+	RunID             string                `json:"run_id"`
+	Stage             string                `json:"stage"`
+	Mode              string                `json:"mode"`
+	Started           time.Time             `json:"import_started"`
+	Finished          time.Time             `json:"import_finished"`
+	Passes            map[string]*PassCheck `json:"passes"`
+	Tables            map[string]int64      `json:"target_rows"`
+	SignatureFields   int64                 `json:"signature_fields_compared"`
+	CoveragePairs     int64                 `json:"approved_user_group_pairs"`
+	UnlinkedCompanies int64                 `json:"unlinked_companies"`
+	ActiveApprovals   int64                 `json:"active_approvals"`
+	DocumentKeys      int64                 `json:"signed_document_keys"`
+	InventoryChecked  bool                  `json:"document_inventory_checked"`
+	Differences       map[string]int64      `json:"differences"`
+}
+
+type PassCheck struct {
+	Scanned  int64   `json:"source_rows"`
+	Matched  int64   `json:"matched"`
+	Excluded int64   `json:"excluded"`
+	Warnings int64   `json:"warnings"`
+	Changes  Changes `json:"changes"`
+}
+
+func (v *Verification) difference(name string, count int64) {
+	if count > 0 {
+		v.Differences[name] += count
+	}
+}
+
+// Verify compares the source with a read-only snapshot of the latest full import.
+func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, documents map[string]bool) (*Verification, error) {
+	if stage != "dev" && stage != "prod" {
+		return nil, errors.New("invalid source stage")
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(hashtext(current_database()),hashtext('easycla.import'))`).Scan(&locked); err != nil {
+		return nil, err
+	}
+	if !locked {
+		return nil, errors.New("another EasyCLA import is running")
+	}
+	result := &Verification{Stage: stage, Passes: map[string]*PassCheck{}, Tables: map[string]int64{}, InventoryChecked: documents != nil, Differences: map[string]int64{}}
+	reports, err := result.history(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range cleanOrder {
+		var count int64
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{"easycla", name}.Sanitize()).Scan(&count); err != nil {
+			return nil, err
+		}
+		result.Tables[name] = count
+	}
+	var proven int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM easycla.user_identities WHERE proven_on IS NOT NULL`).Scan(&proven); err != nil {
+		return nil, err
+	}
+	result.difference("provider identities marked proven during import", proven)
+	result.difference("unexpected signing requests", result.Tables["signing_requests"])
+	for _, spec := range keyChecks {
+		if err := result.keys(ctx, tx, source, spec, reports[spec.pass]); err != nil {
+			return nil, fmt.Errorf("check %s: %w", spec.pass, err)
+		}
+	}
+	if err := result.signatures(ctx, tx, source, reports, documents); err != nil {
+		return nil, fmt.Errorf("check signatures: %w", err)
+	}
+	return result, nil
+}
+
+func (v *Verification) history(ctx context.Context, tx pgx.Tx) (map[string]Report, error) {
+	var status, stage string
+	var names []string
+	var reports []Report
+	err := tx.QueryRow(ctx, `SELECT id::text,stage,status,mode,tables,started_on,finished_on,report
+    FROM easycla.import_runs ORDER BY started_on DESC LIMIT 1`).Scan(&v.RunID, &stage, &status, &v.Mode, &names, &v.Started, &v.Finished, &reports)
+	if err != nil {
+		return nil, err
+	}
+	if stage != v.Stage || status != "done" || v.Mode == "dry-run" || !slices.Equal(names, sourceNames()) || len(reports) != len(sources) {
+		return nil, errors.New("require a complete import of the selected stage")
+	}
+	var consistent bool
+	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM easycla.import_runs WHERE stage <> $1 OR status='running')
+ AND (SELECT count(*) FROM easycla.import_checkpoints) = $3
+ AND NOT EXISTS (SELECT FROM easycla.import_quarantine q LEFT JOIN easycla.import_checkpoints c USING (source_table) WHERE q.run_id IS DISTINCT FROM $2::uuid OR c.source_table IS NULL)
+ AND NOT EXISTS (
+   SELECT FROM easycla.import_runs r CROSS JOIN LATERAL jsonb_array_elements(r.report) p
+   LEFT JOIN easycla.import_checkpoints c ON c.source_table = r.stage||'/'||(p->>'table')
+   WHERE r.id=$2::uuid AND (c.run_id IS DISTINCT FROM r.id OR c.finished_on IS NULL OR c.last_key IS NOT NULL
+       OR c.report IS DISTINCT FROM p OR c.scanned<>(p->>'scanned')::bigint OR c.quarantined<>(p->>'skipped')::bigint
+       OR c.imported<>coalesce((SELECT sum((value->>'inserted')::bigint+(value->>'updated')::bigint)
+                                FROM jsonb_each(p->'changes')),0)))`, v.Stage, v.RunID, len(sources)).Scan(&consistent)
+	if err != nil {
+		return nil, err
+	}
+	if !consistent {
+		return nil, errors.New("stale or incomplete import checkpoints")
+	}
+	byName := make(map[string]Report)
+	for i, r := range reports {
+		if r.Table != names[i] {
+			return nil, errors.New("invalid import report order")
+		}
+		byName[r.Table] = r
+		p := &PassCheck{Warnings: r.Warnings}
+		for _, c := range r.Changes {
+			p.Changes.Inserted += c.Inserted
+			p.Changes.Updated += c.Updated
+			p.Changes.Deleted += c.Deleted
+		}
+		v.Passes[r.Table] = p
+	}
+	return byName, nil
+}
+
+type rejection struct{ reason, detail string }
+
+func (v *Verification) exclusions(ctx context.Context, tx pgx.Tx, report Report) (map[string]rejection, error) {
+	out := map[string]rejection{}
+	reasons := map[string]int64{}
+	var warnings, excluded int64
+	rows, err := tx.Query(ctx, `SELECT source_id,reason,coalesce(detail,''),warning
+   FROM easycla.import_quarantine WHERE source_table=$1`, v.Stage+"/"+report.Table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var r rejection
+		var warning bool
+		if err := rows.Scan(&id, &r.reason, &r.detail, &warning); err != nil {
+			return nil, err
+		}
+		reasons[r.reason]++
+		if warning {
+			warnings++
+			continue
+		}
+		excluded++
+		if _, ok := out[id]; ok {
+			v.difference(report.Table+": multiple exclusions", 1)
+		}
+		out[id] = r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if warnings != report.Warnings || excluded != report.Skipped || !gomaps.Equal(reasons, report.Reasons) {
+		v.difference(report.Table+": quarantine totals disagree", 1)
+	}
+	return out, nil
+}
+
+func (v *Verification) balance(r Report, total int64) {
+	p := v.Passes[r.Table]
+	if total != r.Scanned || p.Scanned+r.OtherPass != r.Scanned || r.Scanned != r.Accepted+r.Skipped+r.OtherPass {
+		v.difference(r.Table+": source count changed", 1)
+	}
+	if p.Matched != r.Accepted || p.Excluded != r.Skipped {
+		v.difference(r.Table+": disposition totals disagree", 1)
+	}
+}
+
+type keyCheck struct{ pass, key, table, column string }
+
+var keyChecks = []keyCheck{
+	{"projects", "project_id", "cla_groups", "id"},
+	{"projects-cla-groups", "project_sfid", "cla_group_projects", "legacy_project_sfid"},
+	{"users", "user_id", "users", "id"},
+	{"companies", "company_id", "signing_entities", "id"},
+	{"approvals", "approval_id", "approval_list_entries", "id"},
+	{"cla-manager-requests", "request_id", "ccla_manager_requests", "id"},
+	{"repositories", "repository_id", "repositories", "id"},
+	{"github-orgs", "organization_name", "github_organizations", "name"},
+	{"gitlab-orgs", "organization_id", "gitlab_groups", "id"},
+	{"gerrit-instances", "gerrit_id", "gerrit_instances", "id"},
+	{"events", "event_id", "activity_events", "id"},
+}
+
+func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec keyCheck, report Report) error {
+	rejected, err := v.exclusions(ctx, tx, report)
+	if err != nil {
+		return err
+	}
+	type targetKey struct {
+		generated, sanctioned bool
+		externalID            string
+	}
+	targets := map[string]targetKey{}
+	var args []any
+	sql := "SELECT " + pgx.Identifier{spec.column}.Sanitize() + "::text FROM " + pgx.Identifier{"easycla", spec.table}.Sanitize()
+	if spec.pass == "approvals" {
+		sql = "SELECT id::text,ccla_id::text,criteria,value,active FROM easycla.approval_list_entries"
+	} else if spec.pass == "companies" {
+		args = append(args, v.Stage+"/companies")
+		sql = `SELECT e.id::text,coalesce(e.legacy_external_id,''),coalesce(e.b2b_org_uid,''),q.source_id IS NOT NULL,e.is_sanctioned
+       FROM easycla.signing_entities e LEFT JOIN easycla.import_quarantine q
+       ON q.source_id=e.id::text AND q.source_table=$1 AND q.warning AND q.reason='company has no verified b2b_org'`
+	}
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var target targetKey
+		if spec.pass == "approvals" {
+			var id, criteria, value string
+			var active bool
+			if err := rows.Scan(&key, &id, &criteria, &value, &active); err != nil {
+				return err
+			}
+			// CCLA lists may produce active approvals with no approvals-table row.
+			target.generated = active && key == derivedID("approval_list_entries", id, criteria, strings.ToLower(value)).String()
+		} else if spec.pass == "companies" {
+			var sfid, org string
+			var missing bool
+			if err := rows.Scan(&key, &sfid, &org, &missing, &target.sanctioned); err != nil {
+				return err
+			}
+			target.externalID = sfid
+			if org == "" {
+				v.UnlinkedCompanies++
+			}
+			if missing != (org == "") || org != "" && (!salesforceAccountID.MatchString(sfid) || len(org) != 18 || !strings.HasPrefix(org, sfid)) {
+				v.difference("companies: inconsistent member link", 1)
+			}
+		} else if err := rows.Scan(&key); err != nil {
+			return err
+		}
+		if _, ok := targets[key]; ok {
+			v.difference(spec.pass+": duplicate target key", 1)
+		}
+		targets[key] = target
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	fields := []string{spec.key}
+	if spec.pass == "projects-cla-groups" {
+		fields = append(fields, "cla_group_id")
+	} else if spec.pass == "companies" {
+		fields = append(fields, "company_external_id", "is_sanctioned")
+	}
+	p := v.Passes[spec.pass]
+	err = source.Scan(ctx, spec.pass, nil, fields, func(page dynamo.Page) error {
+		for _, it := range page.Items {
+			p.Scanned++
+			raw := str(it, spec.key)
+			id := raw
+			if spec.column == "id" {
+				id = cmp.Or(uuidStr(it, spec.key), raw)
+			}
+			if id == "" && spec.pass == "projects-cla-groups" {
+				id = str(it, "cla_group_id")
+			}
+			target, found := targets[id]
+			_, excluded := rejected[id]
+			if !excluded && id != raw {
+				_, excluded = rejected[raw]
+			}
+			switch {
+			case found == excluded:
+				v.difference(spec.pass+": expected exactly one target or exclusion", 1)
+			case found:
+				p.Matched++
+				if spec.pass == "companies" && target.sanctioned != boolean(it, "is_sanctioned", false) {
+					v.difference("companies: sanctions flag", 1)
+				}
+				if spec.pass == "companies" && target.externalID != str(it, "company_external_id") {
+					v.difference("companies: changed external id", 1)
+				}
+			default:
+				p.Excluded++
+			}
+			delete(targets, id)
+			delete(rejected, id)
+			delete(rejected, raw)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		if !target.generated {
+			v.difference(spec.pass+": target missing from source", 1)
+		}
+	}
+	v.difference(spec.pass+": exclusion missing from source", int64(len(rejected)))
+	v.balance(report, p.Scanned)
+	return nil
+}

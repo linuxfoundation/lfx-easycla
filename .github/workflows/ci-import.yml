@@ -56,7 +56,14 @@ jobs:
           render > /dev/null
           render --set stage=prod,mode=prepare-users,userCheckHours=24 | grep -q -- '--prepare-users'
           render --set stage=prod,mode=clean,userCheckHours=24 | grep -q -- '--clean'
-          for bad in stage=staging mode=prepare-users mode=typo userCheckHours=25 onDemandReadUnits=0; do
+          verify=$(render --set stage=prod,mode=verify)
+          grep -q '/app/verify' <<<"$verify"
+          grep -q -- '--require-unchanged' <<<"$verify"
+          if grep -Eq 'initContainers|/app/migrate|/app/import|NATS_URL' <<<"$verify"; then
+            echo "verification must be read only"
+            exit 1
+          fi
+          for bad in stage=staging mode=prepare-users mode=typo mode=verify,userCheckHours=1 userCheckHours=25 onDemandReadUnits=0; do
             if render --set "$bad" > /dev/null 2>&1; then
               echo "unexpectedly accepted $bad"
               exit 1
@@ -66,6 +73,7 @@ jobs:
         run: |
           docker build --tag easycla-import:test .
           docker run --rm --network none --read-only easycla-import:test --help
+          docker run --rm --network none --read-only --entrypoint /app/verify easycla-import:test --help
 
   publish:
     needs: test

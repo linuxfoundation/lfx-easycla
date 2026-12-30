@@ -1,7 +1,7 @@
 // Copyright The Linux Foundation and each contributor to LFX.
 // SPDX-License-Identifier: MIT
 
-// Package platform implements the two read-only lookups used during migration.
+// Package platform implements the read-only lookups used during migration.
 package platform
 
 import (
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -35,6 +36,7 @@ type Client struct {
 	conn      *nats.Conn
 	request   func(context.Context, string, []byte) (*nats.Msg, error)
 	authLimit *rate.Limiter
+	orgLimit  *rate.Limiter
 }
 
 func Connect(url string) (*Client, error) {
@@ -45,7 +47,7 @@ func Connect(url string) (*Client, error) {
 	if err != nil {
 		return nil, errors.New("cannot connect to platform NATS")
 	}
-	return &Client{conn: nc, request: nc.RequestWithContext, authLimit: rate.NewLimiter(1, 1)}, nil
+	return &Client{conn: nc, request: nc.RequestWithContext, authLimit: rate.NewLimiter(1, 1), orgLimit: rate.NewLimiter(4, 1)}, nil
 }
 func (c *Client) Close() { c.conn.Close() }
 
@@ -86,6 +88,37 @@ func (c *Client) Project(ctx context.Context, legacy string) (string, error) {
 		return "", errors.New("invalid project-service reply")
 	}
 	return uid.String(), nil
+}
+
+var b2bOrgID = regexp.MustCompile(`^001[0-9A-Za-z]{12}[A-Z0-5]{3}$`)
+
+// B2BOrg returns the canonical Account id only for an existing member-service organization.
+func (c *Client) B2BOrg(ctx context.Context, sfid string) (string, error) {
+	body, err := json.Marshal(map[string]string{"id": sfid})
+	if err != nil {
+		return "", err
+	}
+	if err := c.orgLimit.Wait(ctx); err != nil {
+		return "", err
+	}
+	reply, err := c.ask(ctx, "lfx.member.b2b_org_lookup", body)
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(reply), &res) != nil {
+		return "", errors.New("invalid member-service reply")
+	}
+	if res.Error == "b2b org not found" && res.ID == "" {
+		return "", nil
+	}
+	if res.Error != "" || !b2bOrgID.MatchString(res.ID) || !strings.HasPrefix(res.ID, sfid) {
+		return "", errors.New("unexpected member-service reply")
+	}
+	return res.ID, nil
 }
 
 // Account looks up an exact LF username. An unavailable service is never a negative match.

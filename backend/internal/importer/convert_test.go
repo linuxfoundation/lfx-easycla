@@ -225,6 +225,9 @@ func TestConvertCCLAWritesManagersAndLists(t *testing.T) {
 		t.Fatalf("quarantine = %+v", b.quarantine)
 	}
 	ccla := b.writes[0]
+	if want := "contract-group/" + ccla.args[1].(string) + "/ccla/" + ccla.args[2].(string) + "/" + ccla.id + ".pdf"; ccla.args[10] != want {
+		t.Errorf("CCLA PDF key = %v, want %s", ccla.args[10], want)
+	}
 	if ccla.probe == "" || ccla.args[9] != "abc-123" || ccla.args[6] != "Example Inc." {
 		t.Errorf("ccla write: probe=%v envelope=%v name=%v", ccla.probe != "", ccla.args[9], ccla.args[6])
 	}
@@ -275,6 +278,7 @@ func TestConvertUserSignatureKindsAndFallbacks(t *testing.T) {
 	}
 	run := func(it dynamo.Item) *batch {
 		b := newBatch("dev/signatures:user")
+		b.plan.candidates[uuidStr(it, "signature_reference_id")] = userChoice{id: uid(9)}
 		if err := convertUserSignature(context.Background(), b, it); err != nil {
 			t.Fatal(err)
 		}
@@ -282,6 +286,10 @@ func TestConvertUserSignatureKindsAndFallbacks(t *testing.T) {
 	}
 	b := run(base())
 	w := b.writes[0]
+	want := "contract-group/11111111-1111-4111-8111-111111111111/icla/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/" + w.id + ".pdf"
+	if w.args[4] != uid(9) || w.args[10] != want {
+		t.Errorf("merged ICLA user=%v key=%v, want original PDF %s", w.args[4], w.args[10], want)
+	}
 	if w.args[1] != "icla" || w.args[3] != nil || w.args[8] != "github" || w.args[17] != int64(4242) || w.args[16] != "alice@example.org" {
 		t.Errorf("icla args: kind=%v ccla=%v via=%v github=%v email=%v", w.args[1], w.args[3], w.args[8], w.args[17], w.args[16])
 	}
@@ -290,8 +298,11 @@ func TestConvertUserSignatureKindsAndFallbacks(t *testing.T) {
 	}
 	it := base()
 	it["signature_user_ccla_company_id"] = s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
-	if w := run(it).writes[0]; w.args[1] != "acknowledgement" || w.args[3] != "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" {
-		t.Errorf("acknowledgement args: %v %v", w.args[1], w.args[3])
+	for _, kind := range []string{"cla", "ecla"} {
+		it["signature_type"] = s(kind)
+		if w := run(it).writes[0]; w.args[1] != "acknowledgement" || w.args[3] != "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" || w.args[10] != nil {
+			t.Errorf("%s acknowledgement kind=%v company=%v key=%v", kind, w.args[1], w.args[3], w.args[10])
+		}
 	}
 	it = base()
 	it["signature_type"] = s("ecla")
@@ -316,6 +327,7 @@ func TestConvertApprovalCompanyEventAndOrganizations(t *testing.T) {
 		t.Errorf("approval write: %+v", b.writes)
 	}
 	b = newBatch("dev/companies")
+	b.plan.directory = &fixture{}
 	_ = convertCompany(context.Background(), b, dynamo.Item{
 		"company_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "company_name": s("Example"), "company_external_id": s("0014100000Te02DAAR"),
 	})
@@ -324,7 +336,7 @@ func TestConvertApprovalCompanyEventAndOrganizations(t *testing.T) {
 	}
 	b = newBatch("dev/companies")
 	_ = convertCompany(context.Background(), b, dynamo.Item{"company_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "company_name": s("E"), "company_external_id": s("not-an-account")})
-	if b.writes[0].args[1] != nil {
+	if b.writes[0].args[1] != nil || b.writes[0].args[7] != "not-an-account" || len(b.quarantine) != 1 || !b.quarantine[0].warning {
 		t.Errorf("a non-Account external id must not become b2b_org_uid: %v", b.writes[0].args[1])
 	}
 	b = newBatch("dev/events")
@@ -368,5 +380,42 @@ func TestConvertApprovalCompanyEventAndOrganizations(t *testing.T) {
 	_ = convertManagerRequest(context.Background(), b, dynamo.Item{"request_id": s("94000000-0000-4000-8000-000000000001"), "project_id": s("11111111-1111-4111-8111-111111111111"), "company_id": s("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "user_id": s("alice"), "status": s("Approved")})
 	if len(b.writes) != 1 || b.writes[0].args[6] != "approved" || b.writes[0].probe == "" {
 		t.Errorf("request write: %+v", b.writes)
+	}
+}
+
+func TestCompanyRequiresVerifiedOrg(t *testing.T) {
+	for _, tc := range []struct {
+		external string
+		offline  bool
+		want     any
+		calls    int
+	}{
+		{companyAccount, false, companyAccount, 1},
+		{companyAccount[:15], false, companyAccount, 1},
+		{"0014100000Te02EAAR", false, nil, 1},
+		{"a094100000Te02DAAR", false, nil, 0},
+		{"", false, nil, 0},
+		{companyAccount, true, nil, 0},
+	} {
+		b := newBatch("dev/companies")
+		f := &fixture{}
+		if !tc.offline {
+			b.plan.directory = f
+		}
+		for i := range 2 {
+			row := dynamo.Item{"company_id": s(uid(i)), "company_name": s("Example"), "company_external_id": s(tc.external)}
+			if err := convertCompany(t.Context(), b, row); err != nil {
+				t.Fatal(err)
+			}
+			if len(b.writes) != i+1 || b.writes[i].args[1] != tc.want || b.writes[i].args[7] != nullable(tc.external) {
+				t.Fatalf("%+v: company write %+v", tc, b.writes)
+			}
+			if tc.want == nil && (len(b.quarantine) != i+1 || !b.quarantine[i].warning || b.quarantine[i].id != uid(i)) {
+				t.Fatalf("%+v: missing company warning %+v", tc, b.quarantine)
+			}
+		}
+		if f.orgCalls != tc.calls || (tc.want != nil && len(b.quarantine) != 0) {
+			t.Errorf("%+v: calls=%d warnings=%+v", tc, f.orgCalls, b.quarantine)
+		}
 	}
 }

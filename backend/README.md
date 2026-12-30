@@ -20,7 +20,7 @@ make import
 - `--tables` accepts pass names from the table below. Parents must already be present when importing a subset. `--limit N` stops after N scanned rows **per pass** and leaves checkpoints alone. Selection still reads the required projections to choose consistent winners.
 - Each full page commits the service rows, issues and typed DynamoDB continuation key together. Repeat the command to resume an interrupted pass. Completed passes rescan. A database advisory lock prevents competing importers.
 - The reader uses consistent scans. `EASYCLA_IMPORT_ON_DEMAND_RCU` targets 256 read units per second by default (range 1 to 1024). Start low and check CloudWatch read throttles and application latency before increasing it. The reader paces pages by consumed capacity, allowing for time already spent processing them. A single page can burst. Provisioned tables stay at half their read capacity or 256 units, whichever is lower.
-- `--clean` is destructive. It truncates the service tables after checking sources, account lookups and project mappings, resets import checkpoints and issues, and requires a complete import. A failure after truncation leaves a partial database. Resume without `--clean`. Ordinary reruns refresh existing keys. Use a final clean load with the legacy writers stopped to account for deleted source rows. DynamoDB scans do not provide a multi-table snapshot.
+- `--clean` is destructive. It truncates the service tables after checking sources, company links, account lookups and project mappings, resets import checkpoints and issues, and requires a complete import. A failure after truncation leaves a partial database. Resume without `--clean`. Ordinary reruns refresh existing keys. Use a final clean load with the legacy writers stopped to account for deleted source rows. DynamoDB scans do not provide a multi-table snapshot.
 
 ## Plan the write freeze
 
@@ -42,6 +42,16 @@ make import ARGS="--user-check-ttl=24h"
 
 ## Check the result
 
+Keep writers stopped and save the comparison with the import logs. The command needs DynamoDB reads and a read-only Postgres transaction. It rescans all twelve tables and exits nonzero for an incomplete import or differences. Use a fresh output file for each run.
+
+```sh
+make verify ARGS="--require-unchanged" > verification.json
+```
+
+The report covers source keys and exclusions, all target counts, imported signature fields, approved signer and CLA Group pairs, sanctions flags, managers, company links and active approval lists. It contains aggregate counts. Look up individual exceptions in the restricted database. Omit `--require-unchanged` for the first load. The flag requires an incremental replay with zero service-row changes.
+
+To check PDF presence, add `--document-keys=/path/to/transferred-keys.txt` to `ARGS`. Use the destination inventory from the PDF transfer, one object key per line. Without it, `document_inventory_checked` is false and only the stored key is checked. Acknowledgements have no PDF. Confirm transfer and resolve differences before cutover.
+
 Check the final JSON log entry and the latest complete report. Each pass counts accepted source rows, exclusions and warnings separately from actual inserted, updated and deleted rows in each destination. A source may write multiple children. The two signature passes account for the opposite kind as `other_pass`. Replaying unchanged data should give zero service-table mutations. Run history and diagnostics still advance.
 
 ```sql
@@ -62,7 +72,7 @@ Warnings describe optional data that could not be carried over. Exclusions have 
 | `projects` | `projects` | `cla_groups`, `cla_group_documents` (id = `uuid5` of group, type, version, creation date) |
 | `projects-cla-groups` | `projects-cla-groups` | `cla_group_projects` (id = `uuid5` of the legacy project id) |
 | `users` | `users` | `users`, `user_identities`, `user_emails` |
-| `companies` | `companies` | `signing_entities` (`b2b_org_uid` only for an 18-character Account id) |
+| `companies` | `companies` | `signing_entities` (`b2b_org_uid` only for an Account confirmed by member-service) |
 | `signatures:ccla` | `signatures` (type `ccla`, signed) | `cclas`, `ccla_managers` (from `signature_acl`), the approval lists inside the row as active `approval_list_entries` |
 | `approvals` | `approvals` | `approval_list_entries` (own id and dates, active only when the CCLA's list carries the value) |
 | `signatures:user` | `signatures` (types `cla`, `ecla`, signed) | `signatures` (`icla`, or `acknowledgement` under the company's approved CCLA) |
@@ -77,8 +87,9 @@ Warnings describe optional data that could not be carried over. Exclusions have 
 
 The [inventory](../docs/rewrite/03-data-inventory.md) and [mapping](../docs/rewrite/04-data-design.md) describe the source quirks and decisions.
 
-- The importer reads narrow projections first. It keeps referenced users and checks stored LF usernames with `lfx.auth-service.user_account.read`. A verified email or a matching GitHub login backed by a source account ID must agree. Auth-service returns the linked GitHub handle only. The numeric ID comes from the source and stays unproven. The importer never searches by email. Verified duplicates merge into the oldest user. The PDF key uses the original user ID. Imported identities remain unproven. Managers and requesters require an exact LF account.
+- The importer reads narrow projections first. It keeps referenced users and checks stored LF usernames with `lfx.auth-service.user_account.read`. A verified email or a matching GitHub login backed by a source account ID must agree. Auth-service returns the linked GitHub handle only. The numeric ID comes from the source and stays unproven. The importer never searches by email. Verified duplicates merge into the oldest user. The ICLA PDF key uses the original user ID. Acknowledgements have no signed PDF. Imported identities remain unproven. Managers and requesters require an exact LF account.
 - A CCLA with an approval list wins over one without, then the later signing wins. The CCLA list controls active approvals. The oldest matching active entry supplies the source ID and dates. Removed entries stay historical. A contributor's own acknowledgement wins over an automatic one, then the oldest wins. Stable IDs break ties.
+- The importer checks Salesforce Account IDs with `lfx.member.b2b_org_lookup` at up to four requests per second. It keeps the legacy ID, company, CCLAs and signatures even when no organization matches. Each unlinked company gets a warning. A service error stops the run.
 - Project SFIDs resolve through `lfx.lookup_v1_mapping` and `lfx.projects-api.get_slug`. Missing mappings keep the legacy ID and produce a warning. A lookup failure stops the job. The GitLab OAuth field is excluded from scans. The raw DocuSign answer supplies the envelope ID and completed-status check and is discarded.
 
 ## Run the one-off Job
@@ -93,6 +104,8 @@ helm install "$RELEASE" charts/easycla-import --kube-context lfx-dev -n easycla-
 kubectl --context lfx-dev -n easycla-backend logs -f "job/$RELEASE-import" -c import
 kubectl --context lfx-dev -n easycla-backend wait --for=condition=complete --timeout=4h "job/$RELEASE-import"
 ```
+
+For the comparison after replay, install a fresh release with `--set mode=verify` and read logs from `-c verify`. This runs `/app/verify --require-unchanged` without migrations or directory access. Check the PDF inventory separately.
 
 The chart supports `stage=dev` (4 hour deadline) and `stage=prod` (24 hours). Use `mode=prepare-users,userCheckHours=24` for prechecks. Only `mode=clean` truncates data. The default `mode=import` resumes and upserts. Set `userCheckHours` explicitly on each Job that can reuse signer checks and `onDemandReadUnits` to adjust the scan pace. The chart installs no scheduled Jobs. Do not include an enabled Job in continuous deployment.
 

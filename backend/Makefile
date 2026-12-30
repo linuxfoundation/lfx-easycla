@@ -4,7 +4,7 @@
 MODULE := github.com/linuxfoundation/lfx-easycla/backend
 ENV_FILE ?= import.env.secret
 
-.PHONY: build test lint license-check migrate migrate-down import import-clean import-dry-run
+.PHONY: build test lint license-check migrate migrate-down import import-clean import-dry-run verify
 
 ## build: compile the commands into bin/
 build:
@@ -42,3 +42,7 @@ import-clean:
 ## import-dry-run: read and convert, write nothing
 import-dry-run:
 	@set -a && . ./$(ENV_FILE) && set +a && go run ./cmd/import --dry-run $(ARGS)
+
+## verify: compare a complete import with the source and print JSON
+verify:
+	@set -a && . ./$(ENV_FILE) && set +a && go run ./cmd/verify $(ARGS)

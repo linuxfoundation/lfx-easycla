@@ -66,7 +66,7 @@ erDiagram
 
 The three types of [02](./02-authorization-model.md) are `cla_groups` (`cla_group`), `cclas` (`ccla`) and `signatures` (`cla_signature`). Their ids are the object ids in OpenFGA.
 
-`signing_entities` is not a company object. EasyCLA keeps no company profile and no company roles, as 02 says. It keeps three things that only EasyCLA has: the name a company signs under, the link to the platform's `b2b_org`, and the stored sanctions gate. One `b2b_org` can have several rows. Whether it stays a table depends on the answer to the signing entity question on 02 (open point 1).
+`signing_entities` is not a company object. EasyCLA keeps no company profile and no company roles, as 02 says. It keeps three things that only EasyCLA has: the name a company signs under, an optional link to the platform's `b2b_org`, and the stored sanctions gate. One `b2b_org` can have several rows. Whether it stays a table depends on the answer to the signing entity question on 02 (open point 1).
 
 ## Designed from the queries
 
@@ -123,7 +123,7 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 
 | Attribute | Target | Rule |
 |---|---|---|
-| `signature_id` | `cclas`: `id`, `signed_document_key`; `signatures`: `id`, `signed_document_key` | kept as it is; it also gives the storage key of the signed PDF, today `contract-group/<CLA Group id>/icla/<user id>/<signature id>.pdf` or `.../ccla/<company id>/<signature id>.pdf`, written before user rows are merged (open point 4) |
+| `signature_id` | `cclas`: `id`, `signed_document_key`; `signatures`: `id`, `signed_document_key` | keep the ID. Only signed ICLAs and CCLAs have a PDF at `contract-group/<CLA Group id>/icla/<user id>/<signature id>.pdf` or `.../ccla/<company id>/<signature id>.pdf`, using the original user ID before merging (open point 4). Leave `signed_document_key` null for acknowledgements |
 | `signature_type` | `signatures`: `kind` | `ccla` rows go to `cclas`; `cla` without a company is `icla`; `cla` with a company and `ecla` are `acknowledgement` |
 | `signature_reference_id` | `cclas`: `signing_entity_id`; `signatures`: `user_id` | the company id of a CCLA row, the user id of the other rows |
 | `signature_project_id` | `cclas`: `cla_group_id`; `signatures`: `cla_group_id` | a row whose CLA Group does not exist is reported |
@@ -223,7 +223,7 @@ Not imported:
 | `company_id` | `signing_entities`: `id` | kept as it is |
 | `company_name` | `signing_entities`: `name` | trimmed |
 | `signing_entity_name` | `signing_entities`: `signing_entity_name` | trimmed |
-| `company_external_id` | `signing_entities`: `b2b_org_uid`, `legacy_external_id` | always kept in `legacy_external_id`; `b2b_org_uid` is set when it is a Salesforce Account id, in its 18-character form |
+| `company_external_id` | `signing_entities`: `b2b_org_uid`, `legacy_external_id` | keep the original in `legacy_external_id`. Set `b2b_org_uid` only when member-service returns the matching Account. Otherwise report the unlinked company and keep its CCLAs and signatures |
 | `is_sanctioned` | `signing_entities`: `is_sanctioned` |  |
 | `sanction_origin` | `signing_entities`: `sanction_origin` |  |
 | `sanctioned_date` | `signing_entities`: `sanctioned_on` |  |

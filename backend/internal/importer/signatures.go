@@ -301,9 +301,11 @@ func convertUserSignature(_ context.Context, b *batch, it dynamo.Item) error {
 		b.warn(c.id, "github login is no account name", "")
 		githubLogin = ""
 	}
-	var cclaRef any
+	var cclaRef, signedDocumentKey any
 	if target == "acknowledgement" {
 		cclaRef = companyID
+	} else {
+		signedDocumentKey = "contract-group/" + c.groupID + "/icla/" + originalID + "/" + c.id + ".pdf"
 	}
 	b.guarded(c.id,
 		`SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM cla_groups WHERE id = $1) THEN 'CLA Group not in Postgres'
@@ -334,7 +336,7 @@ func convertUserSignature(_ context.Context, b *batch, it dynamo.Item) error {
 		   invalidation_note = EXCLUDED.invalidation_note, created_on_is_approximate = EXCLUDED.created_on_is_approximate,
 		   note = EXCLUDED.note, created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
 		c.id, target, c.groupID, cclaRef, userID, c.majorVersion, c.minorVersion, c.signedOn, signedVia,
-		c.envelope, "contract-group/"+c.groupID+"/icla/"+originalID+"/"+c.id+".pdf", c.approved, c.embargo,
+		c.envelope, signedDocumentKey, c.approved, c.embargo,
 		nullable(str(it, "user_lf_username")), nullable(str(it, "user_name")), nullable(str(it, "user_docusign_name")),
 		nullable(strings.ToLower(str(it, "user_email"))), githubID, nullable(githubLogin), nullable(str(it, "user_gitlab_username")),
 		c.invalidatedOn, c.invalidatedBy, c.reason, c.invNote, c.createdApprox, c.note, c.createdOn, c.updatedOn)

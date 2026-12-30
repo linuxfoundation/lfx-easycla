@@ -22,6 +22,7 @@ import (
 
 type directory interface {
 	Account(context.Context, string) (*platform.Account, error)
+	B2BOrg(context.Context, string) (string, error)
 	Project(context.Context, string) (string, error)
 }
 
@@ -33,6 +34,7 @@ type selection struct {
 	stage         string
 	groups        map[string]bool
 	projects      map[string]string
+	orgs          map[string]string
 	accounts      map[string]*platform.Account
 	referenced    map[string]bool
 	signatures    map[string][sha256.Size]byte
@@ -103,7 +105,7 @@ func choose[K comparable](sets map[K][]candidate, aliases map[string]string, new
 
 func newSelection(d directory) *selection {
 	return &selection{
-		directory: d, projects: map[string]string{}, accounts: map[string]*platform.Account{},
+		directory: d, projects: map[string]string{}, orgs: map[string]string{}, accounts: map[string]*platform.Account{},
 		referenced: map[string]bool{}, candidates: map[string]userChoice{}, merged: map[string][]dynamo.Item{},
 		cclaAlias: map[string]string{}, ackAlias: map[string]string{}, orgAlias: map[string]string{}, gitlabAlias: map[string]string{}, approvalAlias: map[string]string{},
 		listed: map[approvalKey]bool{}, approvals: map[approvalKey]string{},
@@ -163,6 +165,21 @@ func (s *selection) resolveProject(ctx context.Context, sfid string) (string, er
 		}
 		s.projects[sfid] = uid
 	}
+	return uid, nil
+}
+
+func (s *selection) resolveOrg(ctx context.Context, sfid string) (string, error) {
+	if uid, ok := s.orgs[sfid]; ok {
+		return uid, nil
+	}
+	if s.directory == nil || !salesforceAccountID.MatchString(sfid) {
+		return "", nil
+	}
+	uid, err := s.directory.B2BOrg(ctx, sfid)
+	if err != nil {
+		return "", err
+	}
+	s.orgs[sfid] = uid
 	return uid, nil
 }
 
@@ -431,10 +448,17 @@ func (im *Importer) checkSession(ctx context.Context) error {
 	return checkCutover(ctx, im.conn)
 }
 
-// Check managers, requesters and project mappings before destroying the
+// Check company links, managers, requesters and project mappings before destroying the
 // previous rehearsal. The normal passes reuse the answers.
 func (im *Importer) preflightClean(ctx context.Context, names map[string]bool) error {
 	s := im.plan
+	im.log.Info("checking company links")
+	if err := im.projection(ctx, "companies", "company_external_id", func(it dynamo.Item) error {
+		_, err := s.resolveOrg(ctx, str(it, "company_external_id"))
+		return err
+	}); err != nil {
+		return err
+	}
 	delete(names, "")
 	done := 0
 	im.log.Info("checking managers and requesters", "names", len(names))

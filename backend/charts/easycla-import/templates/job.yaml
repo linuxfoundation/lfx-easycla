@@ -4,8 +4,11 @@
 {{- if or (ne .Release.Namespace "easycla-backend") (not (has .Values.stage (list "dev" "prod"))) }}
 {{- fail "select easycla-backend and stage dev or prod" }}
 {{- end }}
-{{- if not (has .Values.mode (list "import" "prepare-users" "clean")) }}
-{{- fail "mode must be import, prepare-users or clean" }}
+{{- if not (has .Values.mode (list "import" "prepare-users" "clean" "verify")) }}
+{{- fail "mode must be import, prepare-users, clean or verify" }}
+{{- end }}
+{{- if and (eq .Values.mode "verify") (ne (toString .Values.userCheckHours) "0") }}
+{{- fail "verify does not use account checks" }}
 {{- end }}
 {{- if or (not (regexMatch "^(0|[1-9]|1[0-9]|2[0-4])$" (toString .Values.userCheckHours))) (and (eq .Values.mode "prepare-users") (eq (int .Values.userCheckHours) 0)) }}
 {{- fail "userCheckHours must be 1..24 to prepare or reuse checks, or 0 for fresh checks" }}
@@ -50,12 +53,14 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      {{- range $command := list "migrate" "import" }}
+      {{- range $command := ternary (list "verify") (list "migrate" "import") (eq .Values.mode "verify") }}
       {{ if eq $command "migrate" }}initContainers{{ else }}containers{{ end }}:
         - name: {{ $command }}
           image: {{ printf "%s@%s" $.Values.image.repository $.Values.image.digest | quote }}
           command: ["/app/{{ $command }}"]
-          {{- if and (eq $command "import") (or (ne $.Values.mode "import") (gt (int $.Values.userCheckHours) 0)) }}
+          {{- if eq $command "verify" }}
+          args: ["--require-unchanged"]
+          {{- else if and (eq $command "import") (or (ne $.Values.mode "import") (gt (int $.Values.userCheckHours) 0)) }}
           args:
             {{- if ne $.Values.mode "import" }}
             - "--{{ $.Values.mode }}"
@@ -81,7 +86,7 @@ spec:
             {{- end }}
             - name: DB_SSLMODE
               value: require
-            {{- if eq $command "import" }}
+            {{- if ne $command "migrate" }}
             - name: EASYCLA_STAGE
               value: {{ $.Values.stage | quote }}
             - name: EASYCLA_AWS_REGION
@@ -90,6 +95,8 @@ spec:
               value: {{ $.Values.onDemandReadUnits | quote }}
             - name: EASYCLA_IMPORT_ROLE_ARN
               value: {{ $.Values.readerRoleArn | quote }}
+            {{- end }}
+            {{- if eq $command "import" }}
             - name: NATS_URL
               value: {{ required "natsURL is required" $.Values.natsURL | quote }}
             {{- end }}

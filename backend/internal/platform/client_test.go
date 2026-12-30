@@ -80,3 +80,43 @@ func TestProjectRequiresVerifiedMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestB2BOrgRequiresExactMemberServiceMatch(t *testing.T) {
+	const id = "0014100000Te02DAAR"
+	for _, tc := range []struct {
+		input, reply, want string
+		failed             bool
+	}{
+		{id, `{"id":"0014100000Te02DAAR","primary_domain":"example.org"}`, id, false},
+		{id[:15], `{"id":"0014100000Te02DAAR"}`, id, false},
+		{id, `{"error":"b2b org not found"}`, "", false},
+		{id, `{"error":"b2b org lookup failed"}`, "", true},
+		{id, `{"error":"b2b org not found","id":"0014100000Te02DAAR"}`, "", true},
+		{id, `{"id":"0014100000Te02EAAR"}`, "", true},
+		{id, `{"id":"0014100000Te02DAAS"}`, "", true},
+		{id[:15], `{"id":"0014100000Te02D"}`, "", true},
+		{id[:15], `{"id":"0014100000Te02D!!!"}`, "", true},
+		{id, `{}`, "", true},
+		{id, "", "", true},
+	} {
+		c := Client{orgLimit: rate.NewLimiter(rate.Inf, 1), request: func(_ context.Context, subject string, body []byte) (*nats.Msg, error) {
+			if subject != "lfx.member.b2b_org_lookup" || string(body) != `{"id":"`+tc.input+`"}` {
+				t.Fatalf("unexpected request %s %s", subject, body)
+			}
+			return &nats.Msg{Data: []byte(tc.reply)}, nil
+		}}
+		got, err := c.B2BOrg(t.Context(), tc.input)
+		if (err != nil) != tc.failed || got != tc.want {
+			t.Errorf("%+v: got %q %v", tc, got, err)
+		}
+	}
+}
+
+func TestB2BOrgUnavailable(t *testing.T) {
+	c := Client{orgLimit: rate.NewLimiter(rate.Inf, 1), request: func(context.Context, string, []byte) (*nats.Msg, error) {
+		return nil, nats.ErrNoResponders
+	}}
+	if id, err := c.B2BOrg(t.Context(), "0014100000Te02DAAR"); id != "" || !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("org=%q err=%v", id, err)
+	}
+}

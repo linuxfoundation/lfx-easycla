@@ -28,6 +28,19 @@ type fixture struct {
 	rows                    map[string][]dynamo.Item
 	interrupt, unavailable  string
 	authError, projectError error
+	orgError                error
+	orgCalls                int
+	noOrg                   bool
+}
+
+const companyAccount = "0014100000Te02DAAR"
+
+func (f *fixture) B2BOrg(_ context.Context, id string) (string, error) {
+	f.orgCalls++
+	if f.orgError != nil || f.noOrg || (id != companyAccount && id != companyAccount[:15]) {
+		return "", f.orgError
+	}
+	return companyAccount, nil
 }
 
 func (f *fixture) Account(_ context.Context, name string) (*platform.Account, error) {
@@ -123,7 +136,7 @@ func sampleData() *fixture {
 	return &fixture{rows: map[string][]dynamo.Item{
 		"projects":            {{"project_id": s(uid(1)), "project_name": s("A"), "foundation_sfid": s("sfid")}},
 		"projects-cla-groups": {{"cla_group_id": s(uid(1)), "project_sfid": s("sfid")}},
-		"companies":           {{"company_id": s(uid(9))}, {"company_id": s(uid(2)), "company_name": s("Example")}},
+		"companies":           {{"company_id": s(uid(9)), "company_external_id": s(companyAccount)}, {"company_id": s(uid(2)), "company_name": s("Example"), "company_external_id": s(companyAccount)}},
 		"users": {
 			{"user_id": s(uid(4)), "lf_username": s("alice"), "user_github_id": n("42"), "user_github_username": s("Octocat"), "date_created": s("2021-01-02")},
 			{"user_id": s(uid(3)), "lf_username": s("alice"), "lf_email": s("A@EXAMPLE.ORG"), "user_github_id": n("43"), "date_created": s("2021-01-01")},
@@ -275,8 +288,15 @@ func TestPostgresImport(t *testing.T) {
 	f.projectError = errors.New("mapping unavailable")
 	run(Options{Clean: true}, "mapping unavailable")
 	f.projectError = nil
-	check(`SELECT count(*)=1 FROM signing_entities`)
+	f.orgError = errors.New("member-service unavailable")
+	run(Options{Clean: true}, "member-service unavailable")
+	f.orgError = nil
+	check(`SELECT count(*)=1 AND bool_and(b2b_org_uid=$1) FROM signing_entities`, companyAccount)
+	f.orgCalls = 0
 	first := run(Options{Clean: true}, "")
+	if f.orgCalls != 1 {
+		t.Errorf("expected one preflight lookup reused during import, got %d", f.orgCalls)
+	}
 	if len(first) != len(sources) {
 		t.Fatalf("wrong pass count %d", len(first))
 	}
@@ -296,7 +316,9 @@ func TestPostgresImport(t *testing.T) {
 	check(`SELECT count(*)=2 AND count(username)=1 FROM users`)
 	check(`SELECT count(*)=2 AND bool_and(user_id=$1 AND proven_on IS NULL) FROM user_identities`, uid(3))
 	check(`SELECT count(*)=2 FROM signatures`)
-	check(`SELECT user_id=$1 AND ccla_id=$2 AND signed_document_key=$3 FROM signatures WHERE id=$4`, uid(3), uid(11), "contract-group/"+uid(1)+"/icla/"+uid(4)+"/"+uid(13)+".pdf", uid(13))
+	check(`SELECT user_id=$1 AND ccla_id=$2 AND signed_document_key IS NULL FROM signatures WHERE id=$3`, uid(3), uid(11), uid(13))
+	check(`SELECT signed_document_key=$1 FROM signatures WHERE id=$2`, "contract-group/"+uid(1)+"/icla/"+uid(5)+"/"+uid(16)+".pdf", uid(16))
+	check(`SELECT signed_document_key=$1 FROM cclas WHERE id=$2`, "contract-group/"+uid(1)+"/ccla/"+uid(2)+"/"+uid(11)+".pdf", uid(11))
 	check(`SELECT count(*)=3 AND count(*) FILTER(WHERE active)=2 AND bool_and(active) FILTER(WHERE id=$1) AND NOT bool_or(active) FILTER(WHERE id=$2) FROM approval_list_entries`, uid(23), uid(22))
 	check(`SELECT count(*)=5 FROM import_quarantine WHERE source_table LIKE 'dev/signatures:%' AND NOT warning`)
 	check(`SELECT project_uid=$1 FROM cla_group_projects`, uid(50))
@@ -313,6 +335,18 @@ func TestPostgresImport(t *testing.T) {
 			}
 		}
 	}
+	testVerificationAndSetStaleKey(t, pool, f)
+	// Replaying an older import clears stale links without dropping the agreement.
+	f.noOrg = true
+	replay := run(Options{}, "")
+	if replay[3].Warnings != 1 || replay[3].Accepted != 1 || replay[3].Reasons["company has no verified b2b_org"] != 1 {
+		t.Errorf("missing company warning: %+v", replay[3])
+	}
+	check(`SELECT count(*)=1 FROM import_quarantine WHERE source_table='dev/companies' AND warning AND source_id=$1`, uid(2))
+	check(`SELECT e.b2b_org_uid IS NULL AND e.legacy_external_id=$1 AND s.signed_document_key IS NULL
+	       FROM signing_entities e JOIN cclas c ON e.id=c.signing_entity_id JOIN signatures s ON s.ccla_id=c.id
+	       WHERE e.id=$2 AND c.id=$3 AND s.id=$4`, companyAccount, uid(2), uid(11), uid(13))
+	f.noOrg = false
 	f.rows["companies"][1]["company_name"] = s("Repaired")
 	f.rows["companies"][0]["company_name"] = s("Updated")
 	delta := run(partial, "")
@@ -320,6 +354,7 @@ func TestPostgresImport(t *testing.T) {
 		t.Errorf("delta %+v", delta)
 	}
 	check(`SELECT count(*)=0 FROM import_quarantine WHERE source_table='dev/companies'`)
+	check(`SELECT count(*)=2 AND bool_and(b2b_org_uid=$1) FROM signing_entities`, companyAccount)
 	reuse := Options{Tables: []string{"users"}, UserCheckTTL: time.Hour}
 	run(reuse, "")
 	check(`SELECT count(*)=3 AND count(*) FILTER(WHERE verdict='matched')=2 FROM import_user_checks`)

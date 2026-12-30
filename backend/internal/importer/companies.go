@@ -10,11 +10,11 @@ import (
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 )
 
-// salesforceAccountID is an 18-character Account id (15-character ids are extended by Salesforce).
+// Member-service accepts both forms of a Salesforce Account id.
 var salesforceAccountID = regexp.MustCompile(`^001[0-9A-Za-z]{12}([0-9A-Za-z]{3})?$`)
 
 // convertCompany maps a companies row to signing_entities.
-func convertCompany(_ context.Context, b *batch, it dynamo.Item) error {
+func convertCompany(ctx context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "company_id")
 	if id == "" {
 		b.skip(str(it, "company_id"), "no id", "company_id is not a UUID")
@@ -30,9 +30,12 @@ func convertCompany(_ context.Context, b *batch, it dynamo.Item) error {
 		entityName = name
 	}
 	external := str(it, "company_external_id")
-	var b2b any
-	if salesforceAccountID.MatchString(external) && len(external) == 18 {
-		b2b = external
+	b2b, err := b.plan.resolveOrg(ctx, external)
+	if err != nil {
+		return err
+	}
+	if b2b == "" {
+		b.warn(id, "company has no verified b2b_org", "")
 	}
 	created, createdOK := timeAttr(it, "date_created")
 	updated, updatedOK := timeAttr(it, "date_modified")
@@ -45,7 +48,7 @@ func convertCompany(_ context.Context, b *batch, it dynamo.Item) error {
 	          sanction_origin = EXCLUDED.sanction_origin, sanctioned_on = EXCLUDED.sanctioned_on,
 	          legacy_external_id = EXCLUDED.legacy_external_id, note = EXCLUDED.note,
 	          created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
-		id, b2b, name, entityName, boolean(it, "is_sanctioned", false), nullable(str(it, "sanction_origin")),
+		id, nullable(b2b), name, entityName, boolean(it, "is_sanctioned", false), nullable(str(it, "sanction_origin")),
 		nullableTime(sanctioned, sanctionedOK), nullable(external), nullable(str(it, "note")),
 		nullableTime(created, createdOK), nullableTime(updated, updatedOK))
 	return nil
