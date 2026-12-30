@@ -69,7 +69,7 @@ The check is on `cla_group:{uid}`.
 | `PUT /cla_groups/{uid}/gitlab_repositories` | `PUT /v4/project/{projectSFID}/gitlab/repositories` | `maintainer` | As for GitHub |
 | `DELETE /cla_groups/{uid}/gerrit_instances/{gerrit_uid}` | `DELETE .../gerrits/{gerritID}` | `maintainer` | |
 | `GET /cla_groups/{uid}/activity` | `GET /v4/events/project/{projectSFID}` | `auditor` | Every entry names its CLA Group, and the company when the change belongs to a CCLA or an acknowledgement |
-| `GET /cla_groups/{uid}/exports/{name}` | The four `/v4/signatures/project/{claGroupID}/...` CSV and PDF routes, the two events CSV routes | `auditor`, and LF staff | Signature lists and activity as CSV, signed PDFs in bulk. See open point 3 |
+| `GET /cla_groups/{uid}/exports/{name}` | The four `/v4/signatures/project/{claGroupID}/...` CSV and PDF routes, `GET /v4/events/project/{projectSFID}/csv` | `auditor`, and LF staff | Signature lists and activity as CSV, signed PDFs in bulk. See open point 3 |
 | `GET /cla/templates`, `POST /cla/templates/preview` | `GET /v4/template`, `POST /v4/template/preview` | signed in | The catalogue of standard templates. It belongs to no CLA Group |
 
 ## Foundation routes
@@ -143,6 +143,7 @@ The service publishes these records to the search index. It offers no list route
 | Create or change a user (`POST`, `PUT /v3/users`) | The contributor record is created on the first call to `/cla/me` |
 | A company's admins (`GET /v4/company/{companySFID}/admin`) | A role on the company, held in `b2b_org` |
 | Delete a CLA Group, add a Gerrit instance (with `GET /v4/gerrit/repos`) | Support actions, as in M4 |
+| The activity of a whole foundation as CSV (`GET /v4/events/foundation/{foundationSFID}/csv`) | No call in the usage snapshot. Self Serve builds this file from the foundation's activity route, as the Project Lens does in M4 |
 | Metrics routes | No caller |
 | Routes without traffic and without a caller in code | Listed in the usage snapshot. Checked again when the build starts |
 
