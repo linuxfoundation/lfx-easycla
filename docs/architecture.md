@@ -139,7 +139,7 @@ The service calls no v1 service. Organizations are the platform's `b2b_org`. The
 
 The service writes no LDAP group. Gerrit learns who is covered from the Auth0 login action, as today. The group updates that today's system still sends to the LF LDAP groups are not rebuilt.
 
-A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. About 360 companies with a signed CCLA are in this group today.
+A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. About 470 of the approved CCLAs are in this group today: about 390 of 361 Accounts that the platform does not know, and 75 of companies whose record has no usable Account id.
 
 ## Inbound
 
@@ -534,6 +534,7 @@ sequenceDiagram
 | Self Serve | Calls today's API | A feature flag moves its CLA calls to the gateway | Calls the gateway |
 | GitHub App webhooks | Sent to today's system. A second GitHub App, installed only on a test organization, sends to the new service | The webhook address of the App is changed | Sent to the new service |
 | GitLab webhooks | Sent to today's system | A job changes the address of each existing hook | Sent to the new service |
+| GitLab group tokens | Held and refreshed by today's system | The import does not carry them. Proposed: today's refresh job is stopped, then the tokens of the 5 connected groups are handed over once and stored with the service's key. A group whose token cannot be handed over is connected again by its owner | Held and refreshed only by the new service |
 | DocuSign callbacks | Sent to today's system | Every unfinished envelope is checked at DocuSign before the last import: a completed one is recorded, the others are voided. New envelopes carry the new address | Sent to the new service. No envelope of today's system is open any more, so nothing is forwarded |
 | Gerrit login check | Calls today's API | The Auth0 action is released with the new address | Calls the gateway |
 | Links in old pull requests and e-mails | Open today's pages | | Today's hosts redirect browsers to Self Serve |
