@@ -28,8 +28,6 @@ erDiagram
     cla_groups ||--o{ cla_group_projects : "its projects"
     cla_groups ||--o{ cla_group_maintainers : "CLA Maintainers"
     cla_groups ||--o{ repositories : covers
-    cla_groups ||--o{ github_organizations : covers
-    cla_groups ||--o{ gitlab_groups : covers
     cla_groups ||--o{ gerrit_instances : covers
     cla_groups ||--o{ cclas : "signed for"
     cla_groups ||--o{ signatures : "signed for"
@@ -47,10 +45,10 @@ erDiagram
 | Table | What one row is | Filled from |
 |---|---|---|
 | `cla_groups` | A CLA Group | `projects` |
-| `cla_group_documents` | One version of the ICLA or CCLA text of a CLA Group | the two document lists inside a `projects` row |
+| `cla_group_documents` | One document of a CLA Group; a template applied again adds one with the same version, the newest is current; its id is a `uuid5` of group, type, version and creation date | the two document lists inside a `projects` row |
 | `cla_group_projects` | A project of a CLA Group | `projects-cla-groups` |
 | `cla_group_maintainers` | A CLA Maintainer of a CLA Group | new in M5 |
-| `github_organizations` | A connected GitHub organization | `github-orgs` |
+| `github_organizations` | A connected GitHub organization, listed by its foundation (`foundation_project_uid`); each repository carries its CLA Group | `github-orgs` |
 | `gitlab_groups` | A connected GitLab group | `gitlab-orgs` |
 | `gerrit_instances` | A Gerrit server of a CLA Group | `gerrit-instances` |
 | `repositories` | A GitHub or GitLab repository | `repositories` |
@@ -61,7 +59,7 @@ erDiagram
 | `cclas` | A signed CCLA of one signing entity for one CLA Group | signed `ccla` rows of `signatures` |
 | `ccla_managers` | A CLA Manager of a CCLA | `signature_acl` of a CCLA row |
 | `ccla_manager_requests` | A request to become a CLA Manager | `cla-manager-requests` |
-| `approval_list_entries` | One entry of a CCLA's approval list | `approvals` |
+| `approval_list_entries` | One entry of a CCLA's approval list | the lists inside the CCLA row (who is approved) and `approvals` (dates, removed entries) |
 | `signatures` | An ICLA, or an employee's acknowledgement under a CCLA | signed `cla` and `ecla` rows of `signatures` |
 | `signing_requests` | An ICLA or CCLA that was started and is not signed yet | new; not filled by the import |
 | `activity_events` | One entry of the activity log | `events` |
@@ -93,7 +91,7 @@ Lists that go to the query service (01) are not served from these tables. The se
 
 - A signature belongs to one `users` row (`signatures.user_id`), as today.
 - The person is identified by `users.username`, the LF username, which is the `principal` the gateway passes on. It is also the `signer` in OpenFGA.
-- A contributor who never signed in with the LF account has no username yet. Of the user rows with a signed and approved signature, 46% have one today (03). The row is found by the GitHub or GitLab account (`user_identities`) or by an e-mail address (`user_emails`) when the person proves that account on `/cla/me/identities` (01), and gets its username then.
+- A contributor who never signed in with the LF account has no username yet. Of the user rows with a signed and approved signature, 46% carry one today, and about 21% keep it after the import (03, open point 6). The row is found by the GitHub or GitLab account (`user_identities`) or by an e-mail address (`user_emails`) when the person proves that account on `/cla/me/identities` (01), and gets its username then.
 - `proven_on` says when an account was proven by a login with GitHub or GitLab. It is empty for an imported account. Whether an imported account counts as proven is open point 3.
 - The `signer_*` columns of a signature keep the identity as it was recorded at signing. They are a record, not a key.
 
@@ -107,49 +105,49 @@ A relational schema could demand more than DynamoDB did. These counts decide whi
 | One user row per GitHub account | 788 accounts are on more than one row (1,605 rows, up to 14) | Not unique. A user can hold several accounts of one provider, each of them once |
 | One user per e-mail address | 5,537 addresses are on more than one row | Not unique, and it should not be: an address is a way to find a row, not an identity |
 | One row per repository of a provider | 69 repositories are in the table twice | Not unique. A plain index |
-| One signed CCLA per signing entity and CLA Group | 12 of 3,217 pairs have more than one signed row; 10 pairs have two approved ones | Not unique |
+| One signed CCLA per signing entity and CLA Group | 12 of 3,217 pairs have more than one signed row; 10 pairs have two approved ones | Unique for approved rows (`uq_cclas_approved`); the import brings one row per pair (open point 6) |
 | One approved ICLA per user and CLA Group | 259 pairs have more than one (530 rows, up to 5) | Not unique. They are the repeated envelopes that M5 stops ([lfx-self-serve#7296](https://github.com/linuxfoundation/lfx-self-serve/issues/7296)) |
-| One approved acknowledgement per user, company and CLA Group | 392 triples have more than one | Not unique |
-| One active approval list entry per CCLA, kind and value | 1,453 entries are there more than once (2,974 rows) | Not unique. The import keeps one, see open point 5 |
+| One approved acknowledgement per user, company and CLA Group | 392 triples have more than one (12,706 repeated rows for 393 pairs of person and CCLA) | Not unique in `001`; the import keeps one per person and CCLA: the contributor's own, otherwise the oldest |
+| One active approval list entry per CCLA, kind and value | 1,453 entries are there more than once (2,974 rows) | Not unique. The import writes one per value of the CCLA row's list (open point 5) |
 | An acknowledgement belongs to a CCLA | 87 approved acknowledgements are for a company with no signed CCLA in that CLA Group, 2 for a company whose CCLA is not approved | Required (`signatures_ccla_check`). The 87 rows are reported, not imported |
 | An approval list entry belongs to a CCLA | 82 entries point at a row that is not a signed CCLA, 4 of them at no CCLA row at all | Required. The 82 rows are reported |
 | An acknowledgement is in the CLA Group of its CCLA | not checkable in DynamoDB | Required: the foreign key holds both columns |
 
 ## Field mapping
 
-All 246 attributes of the twelve imported tables: 170 are imported, 76 are not. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
+All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
 
 ### `signatures`
 
-105,917 rows, 55 attributes: 33 imported, 22 not.
+105,917 rows, 55 attributes: 39 imported, 16 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
-| `signature_id` | `cclas`: `id`; `signatures`: `id` | kept as it is |
+| `signature_id` | `cclas`: `id`, `signed_document_key`; `signatures`: `id`, `signed_document_key` | kept as it is; it also gives the storage key of the signed PDF, today `contract-group/<CLA Group id>/icla/<user id>/<signature id>.pdf` or `.../ccla/<company id>/<signature id>.pdf`, written before user rows are merged (open point 4) |
 | `signature_type` | `signatures`: `kind` | `ccla` rows go to `cclas`; `cla` without a company is `icla`; `cla` with a company and `ecla` are `acknowledgement` |
 | `signature_reference_id` | `cclas`: `signing_entity_id`; `signatures`: `user_id` | the company id of a CCLA row, the user id of the other rows |
 | `signature_project_id` | `cclas`: `cla_group_id`; `signatures`: `cla_group_id` | a row whose CLA Group does not exist is reported |
-| `signature_user_ccla_company_id` | `signatures`: `ccla_id` | resolved to the current CCLA of that signing entity for the CLA Group: the signed and approved one, the newest when there are two (open point 6); no signed CCLA: reported |
+| `signature_user_ccla_company_id` | `signatures`: `ccla_id` | resolved to the current CCLA of that signing entity for the CLA Group: the signed and approved one; of a pair signed twice the row that carries the approval list, else the row signed later (open point 6); no signed CCLA: reported |
 | `signature_approved` | `cclas`: `approved`; `signatures`: `approved` | a row without the attribute is not approved, as today, and is reported (4 signed rows) |
 | `signature_document_major_version` | `cclas`: `document_major_version`; `signatures`: `document_major_version` |  |
 | `signature_document_minor_version` | `cclas`: `document_minor_version`; `signatures`: `document_minor_version` |  |
-| `signature_envelope_id` | `cclas`: `docusign_envelope_id`; `signatures`: `docusign_envelope_id` |  |
+| `signature_envelope_id` | `cclas`: `docusign_envelope_id`; `signatures`: `docusign_envelope_id` | the `EnvelopeID` inside the stored DocuSign answer wins when the row has one: it differs on 3,367 signed rows, all of them Completed |
 | `signature_embargo_acked` | `cclas`: `embargo_acked`; `signatures`: `embargo_acked` |  |
-| `signature_return_url_type` | `signatures`: `signed_via` | in lower case: `github`, `gitlab`, `gerrit` |
+| `signature_return_url_type` | `signatures`: `signed_via` | in lower case: `github`, `gitlab`, `gerrit`; today's rule: a `github:` or `gitlab:` entry of `signature_acl` decides first, this attribute second (61,479 of the 99,455 signed ICLAs and acknowledgements have no value here) |
 | `signed_on` | `cclas`: `signed_on`; `signatures`: `signed_on` | first that exists: `signed_on`, `user_docusign_date_signed`, `date_created` |
-| `user_docusign_date_signed` | `cclas`: `signed_on`; `signatures`: `signed_on` | see `signed_on`; a time without a zone needs the rule from 03 |
+| `user_docusign_date_signed` | `cclas`: `signed_on`; `signatures`: `signed_on` | see `signed_on`; a time without a zone is US Pacific time, 7 or 8 hours behind `signed_on`; 35 signed rows have no other date |
 | `date_created` | `cclas`: `created_on`; `signatures`: `created_on` |  |
 | `approx_date_created` | `cclas`: `created_on`, `created_on_is_approximate`; `signatures`: `created_on`, `created_on_is_approximate` | used when `date_created` is missing, with the flag set |
 | `date_modified` | `cclas`: `updated_on`; `signatures`: `updated_on` |  |
-| `signature_acl` | `ccla_managers`: `username` | CCLA rows: one row per LF username, read from a string set or a list. Other rows: not imported, it repeats the signer |
+| `signature_acl` | `ccla_managers`: `username`; `signatures`: `signed_via`, `signer_github_id` | CCLA rows: one row per entry that the auth service knows as an LF account, read from a string set or a list; 460 of the 4,344 entries on approved CCLAs are no LF account, they get no row and are listed (291 approved CCLAs are then without a CLA Manager, next to the 145 with no list). Other rows: a `github:` or `gitlab:` entry gives `signed_via`, and the number in `github:<id>` gives `signer_github_id` when `user_github_id` is missing |
 | `signatory_name` | `cclas`: `signatory_name` | the signatory named when the CCLA was requested |
-| `signing_entity_name` | `cclas`: `signing_entity_name` | the name as it was signed |
+| `signing_entity_name` | `cclas`: `signing_entity_name` | the name as it was signed; present on 1,142 of the 3,229 signed CCLAs, then `signature_reference_name`, then the signing entity's name |
 | `auto_create_ecla` | `cclas`: `auto_create_ecla` |  |
 | `user_lf_username` | `signatures`: `signer_username` | never filled on a CCLA row |
-| `user_docusign_name` | `cclas`: `signer_name`; `signatures`: `signer_name` | the person who signed in DocuSign. `signatures`: preferred over `user_name`. `cclas`: filled on 993 signed rows, on 46 of them it is not the `signatory_name` |
-| `user_name` | `signatures`: `signer_name` | when `user_docusign_name` is missing; never filled on a CCLA row |
+| `user_docusign_name` | `cclas`: `signer_docusign_name`; `signatures`: `signer_docusign_name` | the name DocuSign recorded for the signer; the ICLA list shows it next to `user_name`, they differ on about 5,300 signed ICLAs. `cclas`: filled on 993 signed rows, on 46 of them it is not the `signatory_name` |
+| `user_name` | `signatures`: `signer_name` | the name on the user row at signing time; never filled on a CCLA row |
 | `user_email` | `signatures`: `signer_email` | in lower case; never filled on a CCLA row |
-| `user_github_id` | `signatures`: `signer_github_id` |  |
+| `user_github_id` | `signatures`: `signer_github_id` | otherwise the number in the `github:<id>` entry of `signature_acl`: 42,217 signed rows have it only there |
 | `user_github_username` | `signatures`: `signer_github_username` | a value that is a UUID is reported and left out |
 | `user_gitlab_username` | `signatures`: `signer_gitlab_username` |  |
 | `date_invalidated` | `cclas`: `invalidated_on`; `signatures`: `invalidated_on` |  |
@@ -158,23 +156,23 @@ All 246 attributes of the twelve imported tables: 170 are imported, 76 are not. 
 | `invalidation_note` | `cclas`: `invalidation_note`; `signatures`: `invalidation_note` |  |
 | `note` | `cclas`: `note`; `signatures`: `note` |  |
 | `Note` | `cclas`: `note`; `signatures`: `note` | merged into `note` |
+| `email_whitelist` | `approval_list_entries`: `criteria`, `value`, `active` | the lists inside the CCLA row are the source of who is approved today (both backends decide from them): one active `email` entry per value; its dates come from the matching `approvals` row, an entry without one gets a `uuid5` id |
+| `domain_whitelist` | `approval_list_entries`: `criteria`, `value`, `active` | as `email_whitelist`, criteria `email_domain` |
+| `github_whitelist` | `approval_list_entries`: `criteria`, `value`, `active` | as `email_whitelist`, criteria `github_username` |
+| `github_org_whitelist` | `approval_list_entries`: `criteria`, `value`, `active` | as `email_whitelist`, criteria `github_org` |
+| `gitlab_username_approval_list` | `approval_list_entries`: `criteria`, `value`, `active` | as `email_whitelist`, criteria `gitlab_username` |
+| `signature_reference_name` | `cclas`: `signing_entity_name` | second choice for the signing entity name of a CCLA: the company name copied when the CCLA was requested |
 
 Not imported:
 
 | Attribute | Why |
 |---|---|
 | `signature_reference_type` | Decides the target table: `company` to `cclas`, `user` to `signatures` |
-| `signature_signed` | Import filter: only signed rows are imported |
-| `email_whitelist` | Old copy of the approval list; `approval_list_entries` comes from `approvals`, the import compares the two |
-| `domain_whitelist` | As `email_whitelist` |
-| `github_whitelist` | As `email_whitelist` |
-| `github_org_whitelist` | As `email_whitelist` |
-| `gitlab_username_approval_list` | As `email_whitelist` |
-| `user_docusign_raw_xml` | DocuSign's raw answer with personal data; DynamoDB stays as the archive (03, open point 4) |
+| `signature_signed` | Import filter: only signed rows are imported; the report lists the 82 unsigned rows whose stored DocuSign answer says Completed (64 CCLAs, 34 of them switched off on purpose in #3958, and 18 ICLAs) |
+| `user_docusign_raw_xml` | DocuSign's raw answer with personal data; DynamoDB stays as the archive (03, open point 4); only its `EnvelopeID` is read, see `signature_envelope_id` |
 | `signature_sign_url` | Link of the signing step, used once |
 | `signature_callback_url` | As `signature_sign_url` |
 | `signature_return_url` | As `signature_sign_url` |
-| `signature_reference_name` | Copied name; the id decides |
 | `signature_reference_name_lower` | Index attribute, exists only for DynamoDB queries |
 | `sigtype_signed_approved_id` | Index attribute, exists only for DynamoDB queries |
 | `sig_type_signed_approved_id` | Index attribute, exists only for DynamoDB queries |
@@ -193,7 +191,7 @@ Not imported:
 | Attribute | Target | Rule |
 |---|---|---|
 | `user_id` | `users`: `id` | kept as it is |
-| `lf_username` | `users`: `username` | trimmed; the words `None` and `null` are no value |
+| `lf_username` | `users`: `username` | trimmed; the words `None` and `null` are no value; set only when the value is an LF account at the auth service and that account holds one of the row's addresses or the same GitHub account - no lookup by e-mail; a dropped value is listed (19,284 of the 36,826 signer rows with a value are no LF account, so about 21% of the signers keep a username) |
 | `user_name` | `users`: `name` |  |
 | `note` | `users`: `note` |  |
 | `date_created` | `users`: `created_on` |  |
@@ -212,7 +210,7 @@ Not imported:
 | `lf_sub` | On 19 rows; the auth service resolves a username |
 | `admin` | Flag of the old consoles; roles are the platform's |
 | `user_external_id` | Salesforce Contact or Lead id, a v1 id |
-| `user_company_id` | The company a contributor picked last; an acknowledgement carries its company |
+| `user_company_id` | The company a contributor picked last; an acknowledgement carries its company. The new check counts an acknowledgement under any approved CCLA of the CLA Group that still approves the contributor - a deliberate difference (at most 231 of 18,346 contributor and CLA Group pairs, all towards covered), with the product owner |
 | `company_id` | As `user_company_id`, on 143 rows |
 | `version` | `v1` / `v2` marker of the old API generations |
 
@@ -244,7 +242,7 @@ Not imported:
 
 ### `projects`
 
-83 rows, 20 attributes: 15 imported, 5 not.
+83 rows, 20 attributes: 14 imported, 6 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
@@ -256,7 +254,6 @@ Not imported:
 | `project_icla_enabled` | `cla_groups`: `icla_enabled` |  |
 | `project_ccla_enabled` | `cla_groups`: `ccla_enabled` |  |
 | `project_ccla_requires_icla_signature` | `cla_groups`: `ccla_requires_icla` |  |
-| `project_live` | `cla_groups`: `live` |  |
 | `project_template_id` | `cla_groups`: `template_id` |  |
 | `note` | `cla_groups`: `note` |  |
 | `date_created` | `cla_groups`: `created_on` |  |
@@ -272,6 +269,7 @@ Fields of one entry of `project_individual_documents` or `project_corporate_docu
 | `document_minor_version` | `cla_group_documents`: `minor_version` |  |
 | `document_name` | `cla_group_documents`: `name` |  |
 | `document_content_type` | `cla_group_documents`: `content_type` |  |
+| `(the entry has no id)` | `cla_group_documents`: `id` | a `uuid5` of the CLA Group, the type, the version and `document_creation_date`: the 194 production documents get 194 ids (164 without the date) |
 | `document_file_id` | `cla_group_documents`: `file_id` |  |
 | `document_s3_url` | `cla_group_documents`: `storage_key` | the object key; the bucket is configuration |
 | `document_author_name` | `cla_group_documents`: `author_name` |  |
@@ -284,6 +282,7 @@ Not imported:
 
 | Attribute | Why |
 |---|---|
+| `project_live` | Only the metrics job read it, and that job is not rebuilt (04 #8) |
 | `project_member_documents` | A document type that is not offered; one row has an entry |
 | `project_acl` | Access list of the old consoles; project roles are the platform's |
 | `project_name_lower` | Index attribute, exists only for DynamoDB queries |
@@ -345,13 +344,13 @@ Not imported:
 
 ### `github-orgs`
 
-119 rows, 15 attributes: 12 imported, 3 not.
+119 rows, 15 attributes: 13 imported, 2 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
-| `organization_name` | `github_organizations`: `name`, `id` | `id` is a `uuid5` of the name in lower case |
+| `organization_name` | `github_organizations`: `name`, `id` | `id` is a `uuid5` of the name in lower case; two pairs of rows differ only by case: the enabled row with the installation is imported, the other one is listed |
 | `organization_installation_id` | `github_organizations`: `installation_id` |  |
-| `project_sfid` | `github_organizations`: `legacy_project_sfid`, `project_uid`, `cla_group_id` | the v2 project uid is looked up; the CLA Group follows from `cla_group_projects` |
+| `project_sfid` | `github_organizations`: `legacy_project_sfid`, `project_uid` | the project the organization was connected under; the v2 project uid is looked up. An organization carries no CLA Group: each repository has its own (4 organizations have enabled repositories in several CLA Groups, one in 13) |
 | `enabled` | `github_organizations`: `enabled` |  |
 | `auto_enabled` | `github_organizations`: `auto_enabled` |  |
 | `auto_enabled_cla_group_id` | `github_organizations`: `auto_enabled_cla_group_id` | an empty string is no value |
@@ -361,18 +360,18 @@ Not imported:
 | `note` | `github_organizations`: `note` | trimmed |
 | `date_created` | `github_organizations`: `created_on` |  |
 | `date_modified` | `github_organizations`: `updated_on` |  |
+| `organization_sfid` | `github_organizations`: `legacy_foundation_sfid`, `foundation_project_uid` | the foundation the organization is listed under; differs from `project_sfid` on 50 of the 117 rows; the v2 project uid is looked up |
 
 Not imported:
 
 | Attribute | Why |
 |---|---|
-| `organization_sfid` | The foundation; it follows from the project |
 | `organization_name_lower` | Index attribute, exists only for DynamoDB queries |
 | `version` | `v1` / `v2` marker of the old API generations |
 
 ### `gitlab-orgs`
 
-5 rows, 19 attributes: 13 imported, 6 not.
+5 rows, 19 attributes: 14 imported, 5 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
@@ -381,7 +380,7 @@ Not imported:
 | `organization_name` | `gitlab_groups`: `name` |  |
 | `organization_full_path` | `gitlab_groups`: `full_path` |  |
 | `organization_url` | `gitlab_groups`: `url` |  |
-| `project_sfid` | `gitlab_groups`: `legacy_project_sfid`, `project_uid`, `cla_group_id` | as for GitHub organizations |
+| `project_sfid` | `gitlab_groups`: `legacy_project_sfid`, `project_uid` | as for GitHub organizations |
 | `enabled` | `gitlab_groups`: `enabled` |  |
 | `auto_enabled` | `gitlab_groups`: `auto_enabled` |  |
 | `auto_enabled_cla_group_id` | `gitlab_groups`: `auto_enabled_cla_group_id` |  |
@@ -389,6 +388,7 @@ Not imported:
 | `note` | `gitlab_groups`: `note` |  |
 | `date_created` | `gitlab_groups`: `created_on` |  |
 | `date_modified` | `gitlab_groups`: `updated_on` |  |
+| `organization_sfid` | `gitlab_groups`: `legacy_foundation_sfid`, `foundation_project_uid` | the foundation the group is listed under; differs from `project_sfid` on all 5 rows; the v2 project uid is looked up |
 
 Not imported:
 
@@ -397,13 +397,12 @@ Not imported:
 | `auth_info` | The group's OAuth token: a secret, not a plain column (open point 2) |
 | `auth_expiry_time` | Belongs to the token |
 | `auth_state` | One-time value of the OAuth step |
-| `organization_sfid` | The foundation; it follows from the project |
 | `organization_name_lower` | Index attribute, exists only for DynamoDB queries |
 | `version` | `v1` / `v2` marker of the old API generations |
 
 ### `gerrit-instances`
 
-6 rows, 12 attributes: 11 imported, 1 not.
+6 rows, 12 attributes: 7 imported, 5 not.
 
 | Attribute | Target | Rule |
 |---|---|---|
@@ -411,10 +410,6 @@ Not imported:
 | `project_id` | `gerrit_instances`: `cla_group_id` |  |
 | `gerrit_name` | `gerrit_instances`: `name` |  |
 | `gerrit_url` | `gerrit_instances`: `url` |  |
-| `group_id_icla` | `gerrit_instances`: `icla_group_id` |  |
-| `group_name_icla` | `gerrit_instances`: `icla_group_name` |  |
-| `group_id_ccla` | `gerrit_instances`: `ccla_group_id` |  |
-| `group_name_ccla` | `gerrit_instances`: `ccla_group_name` |  |
 | `project_sfid` | `gerrit_instances`: `legacy_project_sfid`, `project_uid` | the v2 project uid is looked up |
 | `date_created` | `gerrit_instances`: `created_on` |  |
 | `date_modified` | `gerrit_instances`: `updated_on` |  |
@@ -423,6 +418,10 @@ Not imported:
 
 | Attribute | Why |
 |---|---|
+| `group_id_icla` | Only the LDAP group updates read the Gerrit group ids and names, and they are not rebuilt (04 #8) |
+| `group_name_icla` | As `group_id_icla` |
+| `group_id_ccla` | As `group_id_icla` |
+| `group_name_ccla` | As `group_id_icla` |
 | `version` | `v1` / `v2` marker of the old API generations |
 
 ### `approvals`
@@ -432,10 +431,10 @@ Not imported:
 | Attribute | Target | Rule |
 |---|---|---|
 | `approval_id` | `approval_list_entries`: `id` | kept as it is |
-| `signature_id` | `approval_list_entries`: `ccla_id` | an entry whose CCLA is not imported is reported; where a signing entity has two approved CCLAs for a CLA Group, an active entry goes to the current one (open point 6) |
+| `signature_id` | `approval_list_entries`: `ccla_id` | an entry whose CCLA is not imported is reported; of a CCLA signed twice, the row that carries the list is the current one (open point 6) |
 | `approval_criteria` | `approval_list_entries`: `criteria` | `email`, `domain` to `email_domain`, `githubUsername` to `github_username`, `githubOrg` to `github_org`, `gitlabUsername` to `gitlab_username`, `gitlabOrg` to `gitlab_org` |
 | `approval_name` | `approval_list_entries`: `value` | trimmed |
-| `active` | `approval_list_entries`: `active` |  |
+| `active` | `approval_list_entries`: `active` | an entry is active only when the CCLA row's list carries its value; an `approvals` row that is active but not in the list is imported as removed and reported (3,973 list entries are not active in `approvals`, on about 1,200 of the 3,218 approved CCLAs) |
 | `date_added` | `approval_list_entries`: `added_on` |  |
 | `date_removed` | `approval_list_entries`: `removed_on` |  |
 | `note` | `approval_list_entries`: `note` |  |
@@ -550,14 +549,14 @@ Not imported:
 
 ## Open points
 
-| # | Point | Proposal | Who decides |
+| # | Point | Proposal | Decision |
 |---|---|---|---|
-| 1 | `signing_entities` as a table | Keep it: it carries the signing entity name, the `b2b_org` link and the sanctions gate, and it keeps today's company ids that signatures, approval lists and PDFs refer to. The other way is to put the three on `cclas` | Architects, EasyCLA team |
-| 2 | Where the OAuth token of a GitLab group is stored | Not in a plain column. Encrypted with a key the platform manages, or one secret per group in the platform's secret store | Architects |
-| 3 | Is an imported GitHub or GitLab account proven? | No: `proven_on` stays empty, and a signature binds the account only after a login with it, as plan M5 says | Architects, EasyCLA team |
-| 4 | 591 LF usernames are on more than one user row | The import merges them into the oldest row, repoints their signatures and keeps every GitHub and GitLab account of the merged rows (4 of the usernames have two GitHub accounts). A later migration makes the username unique, as Mentorship did for `lfid` | EasyCLA team |
-| 5 | 1,453 approval list entries are there more than once | The import keeps the oldest active row of each and reports the others | EasyCLA team |
-| 6 | 10 pairs of signing entity and CLA Group have two approved CCLAs | Import both rows. The newest approved one is the current CCLA of the pair: its acknowledgements and the active approval list entries of both rows go to it, so an approval and its acknowledgement are never on different CCLAs. The older row keeps its id and its removed entries. Report the pairs | Product owner, EasyCLA team |
-| 7 | The unsigned requests of today (03, open point 3) | Not imported. `signing_requests` starts empty | Product owner, EasyCLA team |
-| 8 | `project_live`, `was_cla_enforced`, `is_remote_deleted`, the Gerrit group ids | Imported as they are. Whether the new service still needs each one is checked when its routes are built | EasyCLA team |
-| 9 | `ccla_manager_requests.requester_username` | The source value is an LF username by its shape. The import verifies it against the auth service and reports the rest | EasyCLA team |
+| 1 | `signing_entities` as a table | Keep it: it carries the signing entity name, the `b2b_org` link and the sanctions gate, and it keeps today's company ids that signatures, approval lists and PDFs refer to. The other way is to put the three on `cclas` | Agreed 2026-12-29 |
+| 2 | Where the OAuth token of a GitLab group is stored | Not in a plain column. Encrypted with a key the platform manages, or one secret per group in the platform's secret store | Decided 2026-12-29: an encrypted column, the key in the secret store, as the architecture draft says |
+| 3 | Is an imported GitHub or GitLab account proven? | No: `proven_on` stays empty, and a signature binds the account only after a login with it, as plan M5 says | Decided 2026-12-29: they stay unproven; the pull request check still matches them, as today; proof is needed only before an LF username is attached to an imported record (81% of the signers are matched by a GitHub account) |
+| 4 | 591 LF usernames are on more than one user row | The import merges them into the oldest row, repoints their signatures and keeps every GitHub and GitLab account of the merged rows (4 of the usernames have two GitHub accounts). A later migration makes the username unique, as Mentorship did for `lfid` | Decided 2026-12-29: merge; the PDF key is stored first, because the merge gives 14 signed ICLAs another user id |
+| 5 | 1,453 approval list entries are there more than once | The import keeps the oldest active row of each and reports the others | Decided 2026-12-29: whether the kept entry is active follows from 03 #1 (the CCLA row's list decides) |
+| 6 | 10 pairs of signing entity and CLA Group have two approved CCLAs | Only the current CCLA of the pair is imported: the row that carries the approval list, when neither has one the row signed later (all 10 pairs are one CCLA signed twice within minutes by the same person, none newer than 2022, 4 in use). Its acknowledgements and the active approval list entries go to it; the other row goes on the report with the id of the current one. One approved CCLA per signing entity and CLA Group is a unique key | Decided 2026-12-29 |
+| 7 | The unsigned requests of today (03, open point 3) | Not imported. `signing_requests` starts empty | Decided 2026-12-29: `signing_requests` starts empty, open envelopes are not carried over ([lfx-self-serve#7673](https://github.com/linuxfoundation/lfx-self-serve/issues/7673)) |
+| 8 | `project_live`, `was_cla_enforced`, `is_remote_deleted`, the Gerrit group ids | `is_remote_deleted` and `was_cla_enforced` are imported: automatic enabling reads them. `project_live` and the Gerrit group ids and names are not: only the metrics job and the LDAP group updates read them, and neither is rebuilt | Decided 2026-12-29 |
+| 9 | `ccla_manager_requests.requester_username` | The source value is an LF username by its shape. The import verifies it against the auth service and reports the rest | Agreed 2026-12-29 |

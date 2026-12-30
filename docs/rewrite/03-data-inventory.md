@@ -555,15 +555,15 @@ These follow from the numbers. They are decided in the schema document, not here
 
 ## Open points
 
-| # | Point | Proposal | Who decides |
+| # | Point | Proposal | Decision |
 |---|---|---|---|
-| 1 | The approval list is stored twice | `approvals` is the source. The import compares it with the lists inside the CCLA rows and reports every difference | EasyCLA team |
-| 2 | Employee acknowledgements exist in two forms | One target table. Both mappings are part of the field mapping | EasyCLA team |
-| 3 | 2,443 ICLA and 1,145 CCLA requests were never signed | Not imported as signatures. Whether an envelope that is open on the day of the switch is carried over belongs to the switch plan | Product owner, EasyCLA team |
-| 4 | `user_docusign_raw_xml` | Not imported. DynamoDB stays as the archive (plan M5) | Product owner |
-| 5 | Two thirds of the user rows are referenced by no signature | Import a user row only when a signature, a request, an approval or a CLA Manager list refers to it. Everyone else gets the contributor record on the first call to `/cla/me` (01) | Architects, EasyCLA team |
-| 6 | A signature needs its signer's LF username. 46% of the signers have one on their user row, and 6% of this year's ICLA signers | As in 02, open question 1: set `signer` at import where a username exists, and the rest when the person next proves the account. The numbers above size it | Architects, EasyCLA team |
-| 7 | 1,793 signed acknowledgements are on a user row with no LF username and no GitHub or GitLab account | Keep them with the e-mail address they were approved by, and report them | EasyCLA team |
-| 8 | One Account can have several company rows: 3,821 rows for 3,354 Accounts | The signing entity name is kept with the CCLA. It depends on the answer to the signing entity question on 02 | Architects, EasyCLA team |
-| 9 | `ccla-whitelist-requests`, `company-invites`, `user-permissions` | Not imported | EasyCLA team |
-| 10 | Signature rows point 202 times at a user, CLA Group or company row that does not exist | Quarantine and report, as Mentorship does | EasyCLA team |
+| 1 | The approval list is stored twice | The lists inside the CCLA row are the source of who is approved, because both backends decide from them; `approvals` adds the dates and the removed entries. The two disagree on about 1,200 of the 3,218 approved CCLAs: 3,973 entries are in a row list and not active in `approvals` | Decided 2026-12-29 |
+| 2 | Employee acknowledgements exist in two forms | One target table. Both mappings are part of the field mapping | Agreed 2026-12-29 |
+| 3 | 2,443 ICLA and 1,145 CCLA requests were never signed | Not imported as signatures. The report lists the 82 unsigned rows whose stored DocuSign answer says Completed (64 CCLAs, 34 of them switched off on purpose in #3958, and 18 ICLAs). A `signed_on` alone does not mean signed: 262 unsigned ICLA rows have one and no DocuSign answer | Decided 2026-12-29 |
+| 4 | `user_docusign_raw_xml` | Not imported. DynamoDB stays as the archive (plan M5). Only the `EnvelopeID` inside it is read: it feeds `docusign_envelope_id` when the row has an answer (it differs from `signature_envelope_id` on 3,367 signed rows, all Completed) | Decided 2026-12-29 |
+| 5 | Two thirds of the user rows are referenced by no signature | Import a user row only when a signature, a request, an approval or a CLA Manager list refers to it. Everyone else gets the contributor record on the first call to `/cla/me` (01) | Agreed 2026-12-29 |
+| 6 | A signature needs its signer's LF username. 46% of the signers have one on their user row, and 6% of this year's ICLA signers | `users.username` is set only when the stored `lf_username` is an LF account at the auth service and that account holds one of the row's addresses or the same GitHub account; no lookup by e-mail (wrong in about 4% of the known cases); every dropped value is listed. 19,284 of the 36,826 signer rows with a value are no LF account, so about 21% of the signers keep a username; 98% of the rest have a GitHub or GitLab account id and get it when they next prove the account | Decided 2026-12-29 |
+| 7 | 1,793 signed acknowledgements are on a user row with no LF username and no GitHub or GitLab account | All 1,793 are imported, with no lookup: 1,286 keep the e-mail address they were approved by; 504 (on 418 user rows with a GitHub login and no id, all from the 2021 migration) are imported without an account and listed in the report | Decided 2026-12-29 |
+| 8 | One Account can have several company rows: 3,821 rows for 3,354 Accounts | The signing entity name is kept with the CCLA: the first that exists of `signing_entity_name` (1,142 of the 3,229 signed CCLAs), `signature_reference_name` and the signing entity's name | Decided 2026-12-29 |
+| 9 | `ccla-whitelist-requests`, `company-invites`, `user-permissions` | Not imported | Agreed 2026-12-29 |
+| 10 | Signature rows point 202 times at a user, CLA Group or company row that does not exist | Quarantine and report, as Mentorship does: 113 signed rows with no company row (2019 to 2021), 38 with no CLA Group, 12 with no user row; the quarantine records the id and the reason, not a copy of the row | Decided 2026-12-29 |
