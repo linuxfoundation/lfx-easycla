@@ -123,7 +123,7 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 
 | Attribute | Target | Rule |
 |---|---|---|
-| `signature_id` | `cclas`: `id`, `signed_document_key`; `signatures`: `id`, `signed_document_key` | keep the ID. Only signed ICLAs and CCLAs have a PDF at `contract-group/<CLA Group id>/icla/<user id>/<signature id>.pdf` or `.../ccla/<company id>/<signature id>.pdf`, using the original user ID before merging (open point 4). Leave `signed_document_key` null for acknowledgements |
+| `signature_id` | `cclas`: `id`, `signed_document_key`; `signatures`: `id`, `signed_document_key` | keep the ID. For signed ICLAs and CCLAs, the expected PDF key is `contract-group/<CLA Group id>/icla/<user id>/<signature id>.pdf` or `.../ccla/<company id>/<signature id>.pdf`, using the original user ID before merging (open point 4). Leave `signed_document_key` null for acknowledgements |
 | `signature_type` | `signatures`: `kind` | `ccla` rows go to `cclas`; `cla` without a company is `icla`; `cla` with a company and `ecla` are `acknowledgement` |
 | `signature_reference_id` | `cclas`: `signing_entity_id`; `signatures`: `user_id` | the company id of a CCLA row, the user id of the other rows |
 | `signature_project_id` | `cclas`: `cla_group_id`; `signatures`: `cla_group_id` | a row whose CLA Group does not exist is reported |
@@ -168,8 +168,8 @@ Not imported:
 | Attribute | Why |
 |---|---|
 | `signature_reference_type` | Decides the target table: `company` to `cclas`, `user` to `signatures` |
-| `signature_signed` | Import filter: only signed rows are imported; the report lists the 82 unsigned rows whose stored DocuSign answer says Completed (64 CCLAs, 34 of them switched off on purpose in #3958, and 18 ICLAs) |
-| `user_docusign_raw_xml` | DocuSign's raw answer with personal data; DynamoDB stays as the archive (03, open point 4); only its `EnvelopeID` is read, see `signature_envelope_id` |
+| `signature_signed` | Import only signed rows. Report unsigned rows with a completed DocuSign envelope separately. A recipient can finish while the envelope is still sent. |
+| `user_docusign_raw_xml` | DocuSign's raw answer with personal data; DynamoDB stays as the archive (03, open point 4); read the envelope ID for signed rows and the envelope status for unsigned rows |
 | `signature_sign_url` | Link of the signing step, used once |
 | `signature_callback_url` | As `signature_sign_url` |
 | `signature_return_url` | As `signature_sign_url` |
@@ -271,7 +271,7 @@ Fields of one entry of `project_individual_documents` or `project_corporate_docu
 | `document_content_type` | `cla_group_documents`: `content_type` |  |
 | `(the entry has no id)` | `cla_group_documents`: `id` | a `uuid5` of the CLA Group, the type, the version and `document_creation_date`: the 194 production documents get 194 ids (164 without the date) |
 | `document_file_id` | `cla_group_documents`: `file_id` |  |
-| `document_s3_url` | `cla_group_documents`: `storage_key` | the object key; the bucket is configuration |
+| `document_s3_url` | `cla_group_documents`: `storage_key` | keep the decoded object key from the legacy bucket for this stage. Only when the URL is absent and the content type starts with `storage+`, use the file ID as the key. Report invalid, missing and cross-stage references and leave the key empty |
 | `document_author_name` | `cla_group_documents`: `author_name` |  |
 | `document_legal_entity_name` | `cla_group_documents`: `legal_entity_name` |  |
 | `document_preamble` | `cla_group_documents`: `preamble` |  |

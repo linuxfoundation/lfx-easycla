@@ -7,7 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
@@ -65,17 +69,24 @@ func convertDocument(b *batch, groupID, claType string, position int, doc dynamo
 	major, okMajor := num(doc, "document_major_version")
 	minor, _ := num(doc, "document_minor_version")
 	if !okMajor {
-		b.warn(groupID, "document skipped without a major version", claType+" "+str(doc, "document_name"))
+		issueID := derivedID("cla_group_documents", groupID, claType, "unversioned", strconv.Itoa(position))
+		b.warn(issueID.String(), "document skipped without a major version", groupID)
 		return nil
 	}
 	created, createdOK := timeAttr(doc, "document_creation_date")
-	createdKey := "position " + strconv.Itoa(position)
-	if createdOK {
-		createdKey = created.Format("2006-01-02T15:04:05.999999999Z")
-	} else {
-		b.warn(groupID, "document without a creation date, id from its position", claType+" "+str(doc, "document_name"))
+	id := groupDocumentID(groupID, claType, major, minor, position, created, createdOK)
+	if !createdOK {
+		b.warn(id, "document without a creation date, id from its position", groupID)
 	}
-	id := derivedID("cla_group_documents", groupID, claType, strconv.FormatInt(major, 10)+"."+strconv.FormatInt(minor, 10), createdKey)
+	stage, _, _ := strings.Cut(b.source, "/")
+	key := documentStorageKey(stage, doc)
+	if key == "" {
+		if str(doc, "document_s3_url") == "" {
+			b.warn(id, "document has no usable storage reference", groupID)
+		} else {
+			b.warn(id, "document URL outside the stage bucket or invalid", groupID)
+		}
+	}
 	var tabs any
 	if l, ok := doc["document_tabs"].(*types.AttributeValueMemberL); ok && len(l.Value) > 0 {
 		var plain []any
@@ -91,8 +102,47 @@ func convertDocument(b *batch, groupID, claType string, position int, doc dynamo
 	        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, content_type = EXCLUDED.content_type, file_id = EXCLUDED.file_id,
 	          storage_key = EXCLUDED.storage_key, author_name = EXCLUDED.author_name, legal_entity_name = EXCLUDED.legal_entity_name,
 	          preamble = EXCLUDED.preamble, tabs = EXCLUDED.tabs, created_on = EXCLUDED.created_on, updated_on = EXCLUDED.updated_on`,
-		id.String(), groupID, claType, major, minor, nullable(str(doc, "document_name")), nullable(str(doc, "document_content_type")),
-		nullable(str(doc, "document_file_id")), nullable(str(doc, "document_s3_url")), nullable(str(doc, "document_author_name")),
+		id, groupID, claType, major, minor, nullable(str(doc, "document_name")), nullable(str(doc, "document_content_type")),
+		nullable(str(doc, "document_file_id")), nullable(key), nullable(str(doc, "document_author_name")),
 		nullable(str(doc, "document_legal_entity_name")), nullable(str(doc, "document_preamble")), tabs, nullableTime(created, createdOK))
 	return nil
+}
+
+func groupDocumentID(groupID, kind string, major, minor int64, position int, created time.Time, dated bool) string {
+	stamp := "position " + strconv.Itoa(position)
+	if dated {
+		stamp = created.Format(time.RFC3339Nano)
+	}
+	return derivedID("cla_group_documents", groupID, kind, strconv.FormatInt(major, 10)+"."+strconv.FormatInt(minor, 10), stamp).String()
+}
+
+func documentStorageKey(stage string, doc dynamo.Item) string {
+	raw := str(doc, "document_s3_url")
+	// The legacy signing service uses the file ID verbatim for storage documents without a URL.
+	if raw == "" && strings.HasPrefix(str(doc, "document_content_type"), "storage+") {
+		return validDocumentKey(str(doc, "document_file_id"))
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	bucket := "cla-signature-files-" + stage
+	switch strings.ToLower(u.Host) {
+	case bucket + ".s3.amazonaws.com", bucket + ".s3.us-east-1.amazonaws.com", bucket + ".s3-us-east-1.amazonaws.com":
+	default:
+		return ""
+	}
+	// Legacy S3 links encode spaces as + and literal plus signs as %2B.
+	key, err := url.QueryUnescape(strings.TrimPrefix(u.EscapedPath(), "/"))
+	if err != nil {
+		return ""
+	}
+	return validDocumentKey(key)
+}
+
+func validDocumentKey(key string) string {
+	if !utf8.ValidString(key) || strings.HasPrefix(key, "/") || strings.Contains(key, "://") || strings.ContainsAny(key, "\x00\r\n") {
+		return ""
+	}
+	return key
 }

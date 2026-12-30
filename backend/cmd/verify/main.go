@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/db"
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/diagnostic"
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/importer"
 )
@@ -54,11 +55,11 @@ func run(ctx context.Context, stage, path string, unchanged bool, out io.Writer)
 	}
 	source, err := dynamo.New(ctx, stage)
 	if err != nil {
-		return fmt.Errorf("cannot configure DynamoDB")
+		return diagnostic.Safe(err, "cannot configure DynamoDB")
 	}
 	cfg, err := db.ConnConfigFromEnv()
 	if err != nil {
-		return fmt.Errorf("cannot configure Postgres")
+		return diagnostic.Safe(err, "cannot configure Postgres")
 	}
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
@@ -67,7 +68,7 @@ func run(ctx context.Context, stage, path string, unchanged bool, out io.Writer)
 	defer func() { _ = conn.Close(context.Background()) }()
 	report, err := importer.Verify(ctx, conn, source, stage, keys)
 	if err != nil {
-		return fmt.Errorf("verification incomplete: check the latest full import, source access and database connection")
+		return fmt.Errorf("verification incomplete: %w", diagnostic.Safe(err, "check source access and database connection"))
 	}
 	return writeReport(out, report, unchanged)
 }

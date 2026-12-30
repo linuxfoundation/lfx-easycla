@@ -132,9 +132,18 @@ func sampleData() *fixture {
 	auto["signature_user_ccla_company_id"] = s(uid(2))
 	unsigned := sig(15, 3, "cla", "2023-02-01")
 	unsigned["signature_signed"] = flagValue(false)
-	unsigned["user_docusign_raw_xml"] = s("<Status>Completed</Status>")
+	unsigned["user_docusign_raw_xml"] = s(docuSignAnswer("Completed"))
+	doc := func(u string) *types.AttributeValueMemberM {
+		return &types.AttributeValueMemberM{Value: dynamo.Item{"document_major_version": n("1"), "document_creation_date": s("2024-01-01"), "document_s3_url": s(u)}}
+	}
+	stored := &types.AttributeValueMemberM{Value: dynamo.Item{
+		"document_major_version": n("2"), "document_creation_date": s("2024-01-02"),
+		"document_content_type": s("storage+pdf"), "document_file_id": s(uid(70)),
+	}}
 	return &fixture{rows: map[string][]dynamo.Item{
-		"projects":            {{"project_id": s(uid(1)), "project_name": s("A"), "foundation_sfid": s("sfid")}},
+		"projects": {{"project_id": s(uid(1)), "project_name": s("A"), "foundation_sfid": s("sfid"),
+			"project_individual_documents": &types.AttributeValueMemberL{Value: []types.AttributeValue{doc("https://cla-signature-files-dev.s3.amazonaws.com/Group+Name.pdf"), stored}},
+			"project_corporate_documents":  &types.AttributeValueMemberL{Value: []types.AttributeValue{doc("https://cla-signature-files-prod.s3.amazonaws.com/Other.pdf")}}}},
 		"projects-cla-groups": {{"cla_group_id": s(uid(1)), "project_sfid": s("sfid")}},
 		"companies":           {{"company_id": s(uid(9)), "company_external_id": s(companyAccount)}, {"company_id": s(uid(2)), "company_name": s("Example"), "company_external_id": s(companyAccount)}},
 		"users": {
@@ -311,6 +320,9 @@ func TestPostgresImport(t *testing.T) {
 		}
 	}
 	check(`SELECT count(*)=1 AND bool_and(id=$1) FROM cclas`, uid(11))
+	check(`SELECT count(*)=3 AND count(storage_key)=2 AND bool_or(storage_key='Group Name.pdf')
+ AND bool_or(storage_key=$1 AND file_id=$1) FROM cla_group_documents`, uid(70))
+	check(`SELECT count(*)=1 FROM import_quarantine WHERE warning AND reason='document URL outside the stage bucket or invalid'`)
 	check(`SELECT count(*)=1 AND bool_and(username='alice') FROM ccla_managers`)
 	check(`SELECT count(*)=0 FROM ccla_manager_requests`)
 	check(`SELECT count(*)=2 AND count(username)=1 FROM users`)

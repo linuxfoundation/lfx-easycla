@@ -20,6 +20,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/diagnostic"
 )
 
 // Item is one DynamoDB row.
@@ -61,7 +63,7 @@ func newReader(ctx context.Context, stage string, timeout time.Duration) (*Reade
 		var err error
 		onDemandRCU, err = strconv.Atoi(raw)
 		if err != nil || onDemandRCU < 1 || onDemandRCU > 1024 {
-			return nil, fmt.Errorf("EASYCLA_IMPORT_ON_DEMAND_RCU must be between 1 and 1024")
+			return nil, diagnostic.Message("EASYCLA_IMPORT_ON_DEMAND_RCU must be between 1 and 1024")
 		}
 	}
 	region := os.Getenv("EASYCLA_AWS_REGION")
@@ -78,13 +80,13 @@ func newReader(ctx context.Context, stage string, timeout time.Duration) (*Reade
 	// IRSA supplies the platform role. Only the DynamoDB client uses the source role.
 	if role := os.Getenv("EASYCLA_IMPORT_ROLE_ARN"); role != "" {
 		if !readerRole.MatchString(role) {
-			return nil, fmt.Errorf("invalid EASYCLA_IMPORT_ROLE_ARN")
+			return nil, diagnostic.Message("invalid EASYCLA_IMPORT_ROLE_ARN")
 		}
 		cfg.Credentials = aws.NewCredentialsCache(stscreds.NewAssumeRoleProvider(sts.NewFromConfig(cfg), role, func(o *stscreds.AssumeRoleOptions) {
 			o.RoleSessionName = "easycla-import-" + stage
 		}))
 	} else if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
-		return nil, fmt.Errorf("EASYCLA_IMPORT_ROLE_ARN is required in Kubernetes")
+		return nil, diagnostic.Message("EASYCLA_IMPORT_ROLE_ARN is required in Kubernetes")
 	}
 	return &Reader{client: dynamodb.NewFromConfig(cfg), stage: stage, budgets: map[string]readBudget{}, onDemandRCU: onDemandRCU}, nil
 }

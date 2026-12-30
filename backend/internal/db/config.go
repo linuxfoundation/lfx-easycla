@@ -11,6 +11,8 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/diagnostic"
 )
 
 // SearchPath puts the service schema first, as the two sibling services do.
@@ -28,11 +30,11 @@ func ConnConfigFromEnv() (*pgx.ConnConfig, error) {
 	}
 	dsn := os.Getenv("DATABASE_DSN")
 	if dsn == "" {
-		return nil, fmt.Errorf("database configuration missing: set the DB_* variables %v or DATABASE_DSN", discreteEnvVars)
+		return nil, diagnostic.Message(fmt.Sprintf("database configuration missing: set the DB_* variables %v or DATABASE_DSN", discreteEnvVars))
 	}
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("invalid DATABASE_DSN")
+		return nil, diagnostic.Message("invalid DATABASE_DSN")
 	}
 	cfg.RuntimeParams["search_path"] = SearchPath
 	return cfg, nil
@@ -46,13 +48,13 @@ func connConfigFromDiscreteEnv() (*pgx.ConnConfig, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("the DB_* variables are in use, but %v are empty", missing)
+		return nil, diagnostic.Message(fmt.Sprintf("the DB_* variables are in use, but %v are empty", missing))
 	}
 	port := uint16(5432)
 	if raw := os.Getenv("DB_PORT"); raw != "" {
 		parsed, err := strconv.ParseUint(raw, 10, 16)
 		if err != nil || parsed == 0 {
-			return nil, fmt.Errorf("DB_PORT must be a port number, got %q", raw)
+			return nil, diagnostic.Message("DB_PORT must be a port number between 1 and 65535")
 		}
 		port = uint16(parsed)
 	}
@@ -64,7 +66,7 @@ func connConfigFromDiscreteEnv() (*pgx.ConnConfig, error) {
 	params := url.Values{"host": {os.Getenv("DB_HOST")}, "port": {strconv.Itoa(int(port))}, "sslmode": {sslMode}}
 	cfg, err := pgx.ParseConfig("postgres://?" + params.Encode())
 	if err != nil {
-		return nil, fmt.Errorf("DB_SSLMODE %q: %w", sslMode, err)
+		return nil, diagnostic.Message("invalid Postgres connection settings, check DB_HOST and DB_SSLMODE")
 	}
 	cfg.User = os.Getenv("DB_USER")
 	cfg.Password = os.Getenv("DB_PASSWORD")

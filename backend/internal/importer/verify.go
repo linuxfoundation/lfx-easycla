@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/diagnostic"
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 )
 
@@ -32,6 +33,8 @@ type Verification struct {
 	UnlinkedCompanies int64                 `json:"unlinked_companies"`
 	ActiveApprovals   int64                 `json:"active_approvals"`
 	DocumentKeys      int64                 `json:"signed_document_keys"`
+	GroupDocumentKeys int64                 `json:"group_document_keys"`
+	UnlinkedDocuments int64                 `json:"group_documents_without_key"`
 	InventoryChecked  bool                  `json:"document_inventory_checked"`
 	Differences       map[string]int64      `json:"differences"`
 }
@@ -53,7 +56,7 @@ func (v *Verification) difference(name string, count int64) {
 // Verify compares the source with a read-only snapshot of the latest full import.
 func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, documents map[string]bool) (*Verification, error) {
 	if stage != "dev" && stage != "prod" {
-		return nil, errors.New("invalid source stage")
+		return nil, diagnostic.Message("invalid source stage")
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -65,7 +68,7 @@ func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, do
 		return nil, err
 	}
 	if !locked {
-		return nil, errors.New("another EasyCLA import is running")
+		return nil, diagnostic.Message("another EasyCLA import is running")
 	}
 	result := &Verification{Stage: stage, Passes: map[string]*PassCheck{}, Tables: map[string]int64{}, InventoryChecked: documents != nil, Differences: map[string]int64{}}
 	reports, err := result.history(ctx, tx)
@@ -86,7 +89,7 @@ func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, do
 	result.difference("provider identities marked proven during import", proven)
 	result.difference("unexpected signing requests", result.Tables["signing_requests"])
 	for _, spec := range keyChecks {
-		if err := result.keys(ctx, tx, source, spec, reports[spec.pass]); err != nil {
+		if err := result.keys(ctx, tx, source, spec, reports[spec.pass], documents); err != nil {
 			return nil, fmt.Errorf("check %s: %w", spec.pass, err)
 		}
 	}
@@ -100,13 +103,17 @@ func (v *Verification) history(ctx context.Context, tx pgx.Tx) (map[string]Repor
 	var status, stage string
 	var names []string
 	var reports []Report
-	err := tx.QueryRow(ctx, `SELECT id::text,stage,status,mode,tables,started_on,finished_on,report
-    FROM easycla.import_runs ORDER BY started_on DESC LIMIT 1`).Scan(&v.RunID, &stage, &status, &v.Mode, &names, &v.Started, &v.Finished, &reports)
+	var complete bool
+	err := tx.QueryRow(ctx, `SELECT id::text,stage,status,mode,tables,started_on,coalesce(finished_on,started_on),finished_on IS NOT NULL,report
+    FROM easycla.import_runs ORDER BY started_on DESC LIMIT 1`).Scan(&v.RunID, &stage, &status, &v.Mode, &names, &v.Started, &v.Finished, &complete, &reports)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, diagnostic.Message("no import run found")
+	}
 	if err != nil {
 		return nil, err
 	}
-	if stage != v.Stage || status != "done" || v.Mode == "dry-run" || !slices.Equal(names, sourceNames()) || len(reports) != len(sources) {
-		return nil, errors.New("require a complete import of the selected stage")
+	if !complete || stage != v.Stage || status != "done" || v.Mode == "dry-run" || !slices.Equal(names, sourceNames()) || len(reports) != len(sources) {
+		return nil, diagnostic.Message("require a complete import of the selected stage")
 	}
 	var consistent bool
 	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM easycla.import_runs WHERE stage <> $1 OR status='running')
@@ -123,12 +130,12 @@ func (v *Verification) history(ctx context.Context, tx pgx.Tx) (map[string]Repor
 		return nil, err
 	}
 	if !consistent {
-		return nil, errors.New("stale or incomplete import checkpoints")
+		return nil, diagnostic.Message("stale or incomplete import checkpoints")
 	}
 	byName := make(map[string]Report)
 	for i, r := range reports {
 		if r.Table != names[i] {
-			return nil, errors.New("invalid import report order")
+			return nil, diagnostic.Message("invalid import report order")
 		}
 		byName[r.Table] = r
 		p := &PassCheck{Warnings: r.Warnings}
@@ -207,7 +214,7 @@ var keyChecks = []keyCheck{
 	{"events", "event_id", "activity_events", "id"},
 }
 
-func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec keyCheck, report Report) error {
+func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec keyCheck, report Report, inventory map[string]bool) error {
 	rejected, err := v.exclusions(ctx, tx, report)
 	if err != nil {
 		return err
@@ -219,9 +226,10 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 	targets := map[string]targetKey{}
 	var args []any
 	sql := "SELECT " + pgx.Identifier{spec.column}.Sanitize() + "::text FROM " + pgx.Identifier{"easycla", spec.table}.Sanitize()
-	if spec.pass == "approvals" {
+	switch spec.pass {
+	case "approvals":
 		sql = "SELECT id::text,ccla_id::text,criteria,value,active FROM easycla.approval_list_entries"
-	} else if spec.pass == "companies" {
+	case "companies":
 		args = append(args, v.Stage+"/companies")
 		sql = `SELECT e.id::text,coalesce(e.legacy_external_id,''),coalesce(e.b2b_org_uid,''),q.source_id IS NOT NULL,e.is_sanctioned
        FROM easycla.signing_entities e LEFT JOIN easycla.import_quarantine q
@@ -235,7 +243,8 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 	for rows.Next() {
 		var key string
 		var target targetKey
-		if spec.pass == "approvals" {
+		switch spec.pass {
+		case "approvals":
 			var id, criteria, value string
 			var active bool
 			if err := rows.Scan(&key, &id, &criteria, &value, &active); err != nil {
@@ -243,7 +252,7 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 			}
 			// CCLA lists may produce active approvals with no approvals-table row.
 			target.generated = active && key == derivedID("approval_list_entries", id, criteria, strings.ToLower(value)).String()
-		} else if spec.pass == "companies" {
+		case "companies":
 			var sfid, org string
 			var missing bool
 			if err := rows.Scan(&key, &sfid, &org, &missing, &target.sanctioned); err != nil {
@@ -256,8 +265,10 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 			if missing != (org == "") || org != "" && (!salesforceAccountID.MatchString(sfid) || len(org) != 18 || !strings.HasPrefix(org, sfid)) {
 				v.difference("companies: inconsistent member link", 1)
 			}
-		} else if err := rows.Scan(&key); err != nil {
-			return err
+		default:
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
 		}
 		if _, ok := targets[key]; ok {
 			v.difference(spec.pass+": duplicate target key", 1)
@@ -268,9 +279,17 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 		return err
 	}
 	fields := []string{spec.key}
-	if spec.pass == "projects-cla-groups" {
+	var docs map[string]storedDocument
+	switch spec.pass {
+	case "projects":
+		fields = append(fields, "project_individual_documents", "project_corporate_documents")
+		docs, err = v.loadDocuments(ctx, tx)
+		if err != nil {
+			return err
+		}
+	case "projects-cla-groups":
 		fields = append(fields, "cla_group_id")
-	} else if spec.pass == "companies" {
+	case "companies":
 		fields = append(fields, "company_external_id", "is_sanctioned")
 	}
 	p := v.Passes[spec.pass]
@@ -295,6 +314,9 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 				v.difference(spec.pass+": expected exactly one target or exclusion", 1)
 			case found:
 				p.Matched++
+				if spec.pass == "projects" {
+					v.projectDocuments(it, id, docs, inventory)
+				}
 				if spec.pass == "companies" && target.sanctioned != boolean(it, "is_sanctioned", false) {
 					v.difference("companies: sanctions flag", 1)
 				}
@@ -319,6 +341,69 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 		}
 	}
 	v.difference(spec.pass+": exclusion missing from source", int64(len(rejected)))
+	v.difference("projects: extra document", int64(len(docs)))
 	v.balance(report, p.Scanned)
 	return nil
+}
+
+type storedDocument struct {
+	group, kind string
+	key         *string
+	warned      bool
+}
+
+func (v *Verification) loadDocuments(ctx context.Context, tx pgx.Tx) (map[string]storedDocument, error) {
+	rows, err := tx.Query(ctx, `SELECT d.id::text,d.cla_group_id::text,d.cla_type,d.storage_key,EXISTS(
+ SELECT FROM easycla.import_quarantine q WHERE q.source_id=d.id::text AND q.source_table=$1
+ AND q.warning AND q.reason IN ('document has no usable storage reference','document URL outside the stage bucket or invalid'))
+ FROM easycla.cla_group_documents d`, v.Stage+"/projects")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	docs := map[string]storedDocument{}
+	for rows.Next() {
+		var id string
+		var doc storedDocument
+		if err := rows.Scan(&id, &doc.group, &doc.kind, &doc.key, &doc.warned); err != nil {
+			return nil, err
+		}
+		docs[id] = doc
+	}
+	return docs, rows.Err()
+}
+
+func (v *Verification) projectDocuments(it dynamo.Item, group string, targets map[string]storedDocument, inventory map[string]bool) {
+	for kind, attr := range map[string]string{"icla": "project_individual_documents", "ccla": "project_corporate_documents"} {
+		for i, doc := range maps(it, attr) {
+			major, ok := num(doc, "document_major_version")
+			if !ok {
+				continue
+			}
+			minor, _ := num(doc, "document_minor_version")
+			created, dated := timeAttr(doc, "document_creation_date")
+			id := groupDocumentID(group, kind, major, minor, i, created, dated)
+			got, ok := targets[id]
+			if !ok || got.group != group || got.kind != kind {
+				v.difference("projects: missing or misassigned document", 1)
+				continue
+			}
+			delete(targets, id)
+			want := documentStorageKey(v.Stage, doc)
+			if want == "" {
+				v.UnlinkedDocuments++
+				if got.key != nil || !got.warned {
+					v.difference("projects: invalid document reference", 1)
+				}
+			} else {
+				v.GroupDocumentKeys++
+				if got.key == nil || *got.key != want || got.warned {
+					v.difference("projects: document storage key", 1)
+				}
+				if inventory != nil && !inventory[want] {
+					v.difference("group PDF missing from inventory", 1)
+				}
+			}
+		}
+	}
 }

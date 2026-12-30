@@ -252,8 +252,8 @@ func (s *signatureCheck) compare(dst *signatureSet, it dynamo.Item) error {
 		switch reject.reason {
 		case "unknown signature type":
 			ok = kind != "ccla" && kind != "cla" && kind != "ecla"
-		case "unsigned", "unsigned row with a completed DocuSign answer":
-			ok = !signed && strings.Contains(str(it, "user_docusign_raw_xml"), "Completed") == (reject.reason != "unsigned")
+		case "unsigned", completedUnsigned:
+			ok = !signed && reject.reason == unsignedReason(it)
 		case "invalid signature id":
 			ok = c.id == ""
 		case "missing or invalid CLA Group id":

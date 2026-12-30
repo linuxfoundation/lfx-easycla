@@ -112,6 +112,7 @@ func TestConvertProjectWritesDocumentsWithStableIDs(t *testing.T) {
 		return &types.AttributeValueMemberM{Value: dynamo.Item{
 			"document_major_version": s("2"), "document_minor_version": s("0"), "document_name": s(name),
 			"document_creation_date": s(created),
+			"document_s3_url":        s("https://cla-signature-files-dev.s3.amazonaws.com/example.pdf"),
 		}}
 	}
 	it := dynamo.Item{
@@ -122,7 +123,7 @@ func TestConvertProjectWritesDocumentsWithStableIDs(t *testing.T) {
 		"project_individual_documents": &types.AttributeValueMemberL{Value: []types.AttributeValue{doc("v2", "2024-01-01T00:00:00Z"), doc("v2 again", "2024-06-01T00:00:00Z")}},
 	}
 	run := func() *batch {
-		b := newBatch("projects")
+		b := newBatch("dev/projects")
 		if err := convertProject(context.Background(), b, it); err != nil {
 			t.Fatal(err)
 		}
@@ -200,8 +201,16 @@ func TestDocumentsWithoutDateKeepDistinctIDs(t *testing.T) {
 		"project_id": s("11111111-1111-4111-8111-111111111111"), "project_name": s("G"),
 		"project_corporate_documents": &types.AttributeValueMemberL{Value: []types.AttributeValue{doc("a"), doc("b")}},
 	})
-	if err != nil || len(b.writes) != 3 || b.writes[1].args[0] == b.writes[2].args[0] || len(b.quarantine) != 2 {
-		t.Errorf("err=%v writes=%d quarantine=%d", err, len(b.writes), len(b.quarantine))
+	if err != nil || len(b.writes) != 3 || b.writes[1].args[0] == b.writes[2].args[0] || len(b.quarantine) != 4 {
+		t.Fatalf("err=%v writes=%d quarantine=%d", err, len(b.writes), len(b.quarantine))
+	}
+	seen := map[[2]string]bool{}
+	for _, q := range b.quarantine {
+		k := [2]string{q.id, q.reason}
+		if !q.warning || seen[k] {
+			t.Error("one warning per document and reason required")
+		}
+		seen[k] = true
 	}
 }
 
@@ -266,6 +275,40 @@ func TestConvertCCLAWritesManagersAndLists(t *testing.T) {
 	}
 }
 
+func docuSignAnswer(status string) string {
+	return `<DocuSignEnvelopeInformation xmlns="http://www.docusign.net/API/3.0">
+		<EnvelopeStatus>
+			<RecipientStatuses><RecipientStatus><Status>Completed</Status></RecipientStatus></RecipientStatuses>
+			<Status>` + status + `</Status>
+		</EnvelopeStatus>
+	</DocuSignEnvelopeInformation>`
+}
+
+func TestUnsignedEnvelopeStatus(t *testing.T) {
+	const completed = "unsigned row with a completed DocuSign answer"
+	for _, tc := range []struct{ name, answer, reason string }{
+		{"completed", docuSignAnswer("Completed"), completed},
+		{"recipient only", docuSignAnswer("Sent"), "unsigned"},
+		{"voided", docuSignAnswer("Voided"), "unsigned"},
+		{"no answer", "", "unsigned"},
+		{"incomplete", "<DocuSignEnvelopeInformation><EnvelopeStatus><Status>Completed</Status>", "unsigned"},
+		{"unrelated text", "<DocuSignEnvelopeInformation><Note>Completed</Note></DocuSignEnvelopeInformation>", "unsigned"},
+		{"ambiguous", docuSignAnswer("Sent</Status><Status>Completed"), "unsigned"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := dynamo.Item{"signature_id": s(uid(7)), "signature_type": s("ccla"),
+				"signature_signed": flagValue(false), "user_docusign_raw_xml": s(tc.answer)}
+			b := newBatch("dev/signatures:ccla")
+			if err := convertCCLA(t.Context(), b, it); err != nil {
+				t.Fatal(err)
+			}
+			if len(b.writes) != 0 || len(b.quarantine) != 1 || b.quarantine[0].reason != tc.reason {
+				t.Errorf("writes=%d quarantine=%+v, want %s", len(b.writes), b.quarantine, tc.reason)
+			}
+		})
+	}
+}
+
 func TestConvertUserSignatureKindsAndFallbacks(t *testing.T) {
 	base := func() dynamo.Item {
 		return dynamo.Item{
@@ -311,8 +354,8 @@ func TestConvertUserSignatureKindsAndFallbacks(t *testing.T) {
 	}
 	it = base()
 	it["signature_signed"] = &types.AttributeValueMemberBOOL{Value: false}
-	it["user_docusign_raw_xml"] = s("<Status>Completed</Status>")
-	if b := run(it); len(b.writes) != 0 || len(b.quarantine) != 1 {
+	it["user_docusign_raw_xml"] = s(docuSignAnswer("Completed"))
+	if b := run(it); len(b.writes) != 0 || len(b.quarantine) != 1 || b.quarantine[0].reason != "unsigned row with a completed DocuSign answer" {
 		t.Errorf("unsigned but completed: writes=%d quarantine=%+v", len(b.writes), b.quarantine)
 	}
 }
@@ -416,6 +459,68 @@ func TestCompanyRequiresVerifiedOrg(t *testing.T) {
 		}
 		if f.orgCalls != tc.calls || (tc.want != nil && len(b.quarantine) != 0) {
 			t.Errorf("%+v: calls=%d warnings=%+v", tc, f.orgCalls, b.quarantine)
+		}
+	}
+}
+
+func TestDocumentStorageKeys(t *testing.T) {
+	const base = "https://cla-signature-files-prod.s3.amazonaws.com/"
+	for _, tc := range []struct {
+		stage, url string
+		want       any
+	}{
+		{"prod", base + "contract-group/a/template/Example+Group.pdf", "contract-group/a/template/Example Group.pdf"},
+		{"prod", base + "old%20files/Test%2B1.pdf", "old files/Test+1.pdf"},
+		{"prod", "https://cla-signature-files-prod.s3.us-east-1.amazonaws.com/v1.pdf", "v1.pdf"},
+		{"dev", "https://cla-signature-files-dev.s3.amazonaws.com/docs/file.pdf", "docs/file.pdf"},
+		{"dev", base + "contract-group/a/template/prod.pdf", nil},
+		{"prod", "https://cla-signature-files-prod.s3.amazonaws.com.invalid/file.pdf", nil},
+		{"prod", "https://other.invalid/doc.pdf", nil},
+		{"prod", base + "bad%ZZ.pdf", nil},
+		{"prod", base + "bad%FF.pdf", nil},
+		{"prod", base, nil},
+		{"prod", "", nil},
+	} {
+		b := newBatch(tc.stage + "/projects")
+		doc := dynamo.Item{"document_major_version": n("1"), "document_creation_date": s("2024-01-01"), "document_s3_url": s(tc.url)}
+		if err := convertDocument(b, uid(1), "icla", 0, doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(b.writes) != 1 || b.writes[0].args[8] != tc.want {
+			t.Errorf("%s %q: expected key %v", tc.stage, tc.url, tc.want)
+		}
+		if tc.want == nil {
+			if len(b.quarantine) != 1 || !b.quarantine[0].warning || b.quarantine[0].id != b.writes[0].args[0] {
+				t.Errorf("missing document warning for %q", tc.url)
+			}
+		} else if len(b.quarantine) != 0 {
+			t.Errorf("unexpected warning for %q", tc.url)
+		}
+	}
+}
+
+func TestLegacyStorageDocuments(t *testing.T) {
+	const dev = "https://cla-signature-files-dev.s3.amazonaws.com/"
+	for _, tc := range []struct {
+		content, url, fileID string
+		want                 any
+	}{
+		{"storage+pdf", "", uid(70), uid(70)},
+		{"storage+pdf", "", "old/Key+Name", "old/Key+Name"},
+		{"storage+pdf", dev + "group.pdf", uid(70), "group.pdf"},
+		{"storage+pdf", "https://cla-signature-files-prod.s3.amazonaws.com/doc.pdf", uid(70), nil},
+		{"storage+pdf", "", "https://other.invalid/doc.pdf", nil},
+		{"storage+pdf", "", "", nil},
+		{"application/pdf", "", uid(70), nil},
+	} {
+		b := newBatch("dev/projects")
+		doc := dynamo.Item{"document_major_version": n("1"), "document_creation_date": s("2024-01-01"),
+			"document_content_type": s(tc.content), "document_s3_url": s(tc.url), "document_file_id": s(tc.fileID)}
+		if err := convertDocument(b, uid(1), "icla", 0, doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(b.writes) != 1 || b.writes[0].args[8] != tc.want || (len(b.quarantine) != 0) != (tc.want == nil) {
+			t.Errorf("incorrect key or warning for %+v", tc)
 		}
 	}
 }

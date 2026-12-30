@@ -6,6 +6,7 @@ package importer
 import (
 	"cmp"
 	"context"
+	"encoding/xml"
 	"regexp"
 	"strconv"
 	"strings"
@@ -111,14 +112,30 @@ var criteriaLists = []struct{ attr, criteria string }{
 	{"github_org_whitelist", "github_org"}, {"gitlab_username_approval_list", "gitlab_username"},
 }
 
+const completedUnsigned = "unsigned row with a completed DocuSign answer"
+
+// A recipient can finish while the envelope is still Sent. Only the envelope
+// status changes the exclusion reason. It never makes an unsigned row signed.
+func unsignedReason(it dynamo.Item) string {
+	raw := str(it, "user_docusign_raw_xml")
+	if raw == "" {
+		return "unsigned"
+	}
+	var answer struct {
+		XMLName xml.Name `xml:"DocuSignEnvelopeInformation"`
+		Status  []string `xml:"EnvelopeStatus>Status"`
+	}
+	if err := xml.Unmarshal([]byte(raw), &answer); err == nil && len(answer.Status) == 1 &&
+		strings.EqualFold(strings.TrimSpace(answer.Status[0]), "Completed") {
+		return completedUnsigned
+	}
+	return "unsigned"
+}
+
 func (b *batch) validSignature(it dynamo.Item, c signatureCommon) bool {
 	id := str(it, "signature_id")
 	if !boolean(it, "signature_signed", false) {
-		reason := "unsigned"
-		if strings.Contains(str(it, "user_docusign_raw_xml"), "Completed") {
-			reason = "unsigned row with a completed DocuSign answer"
-		}
-		b.skip(id, reason, str(it, "signature_type"))
+		b.skip(id, unsignedReason(it), str(it, "signature_type"))
 		return false
 	}
 	if c.id == "" {

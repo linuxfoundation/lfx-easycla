@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/linuxfoundation/lfx-easycla/backend/internal/diagnostic"
 )
 
 func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture) {
@@ -22,6 +24,8 @@ func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture
 	defer conn.Release()
 
 	docs := map[string]bool{
+		"Group Name.pdf": true,
+		uid(70):          true,
 		"contract-group/" + uid(1) + "/ccla/" + uid(2) + "/" + uid(11) + ".pdf": true,
 		"contract-group/" + uid(1) + "/icla/" + uid(5) + "/" + uid(16) + ".pdf": true,
 	}
@@ -35,14 +39,14 @@ func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture
 	}
 	v := verify(f, docs)
 	if len(v.Differences) != 0 || len(v.Passes) != len(sources) || len(v.Tables) != len(cleanOrder) || v.Tables["signatures"] != 2 ||
-		v.CoveragePairs != 2 || v.ActiveApprovals != 2 || v.SignatureFields < 65 || v.DocumentKeys != 2 || !v.InventoryChecked ||
+		v.CoveragePairs != 2 || v.ActiveApprovals != 2 || v.SignatureFields < 65 || v.GroupDocumentKeys != 2 || v.UnlinkedDocuments != 1 || v.DocumentKeys != 2 || !v.InventoryChecked ||
 		v.Passes["signatures:user"].Scanned != 6 || v.Passes["signatures:ccla"].Scanned != 2 {
 		t.Fatalf("unexpected verification: %+v", v)
 	}
 	if p := verify(f, nil); p.InventoryChecked || len(p.Differences) != 0 {
 		t.Errorf("no inventory: %+v", p)
 	}
-	if _, err := Verify(ctx, conn.Conn(), f, "prod", nil); err == nil {
+	if _, err := Verify(ctx, conn.Conn(), f, "prod", nil); err == nil || !strings.Contains(diagnostic.Safe(err, "unknown").Error(), "complete import") {
 		t.Fatal("verified wrong stage")
 	}
 	tx, err := pool.Begin(ctx)
@@ -57,8 +61,13 @@ func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture
 	if rollback := tx.Rollback(ctx); rollback != nil {
 		t.Fatal(rollback)
 	}
-	if err == nil || !strings.Contains(err.Error(), "running") {
+	if err == nil || !strings.Contains(diagnostic.Safe(err, "unknown").Error(), "running") {
 		t.Fatalf("concurrent import: %v", err)
+	}
+	sent := sampleData()
+	sent.rows["signatures"][4]["user_docusign_raw_xml"] = s(docuSignAnswer("Sent"))
+	if p := verify(sent, nil); p.Differences["signatures:user: unexplained exclusion"] != 1 {
+		t.Errorf("changed envelope status went unnoticed: %+v", p.Differences)
 	}
 	changed := sampleData()
 	changed.rows["companies"][1]["company_external_id"] = s("different")
@@ -82,6 +91,7 @@ func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture
 		"missing active approval":                          1,
 		"unexpected active approval":                       1,
 		"unexpected manager":                               1,
+		"group PDF missing from inventory":                 2,
 		"signed PDF missing from inventory":                2,
 	} {
 		if v.Differences[name] != n {
