@@ -15,7 +15,9 @@ The routes of the new service, and the routes of today's API that each one repla
 - **Nothing a browser opens is a route of the service.** Links, the page after the GitHub App is installed and every GitHub or GitLab login redirect end in Self Serve.
 - **Ids.** A CLA Group, a CCLA and a signature keep the ids they have today. A project is named by its v2 project uid and a company by its `b2b_org` uid. No route takes a Salesforce project id.
 - **One route per action**, on the object it acts on.
-- **Lists come from the query service**, which shows a caller only the records they may see. The service offers single objects and the short lists that live inside one object.
+- **Updates follow the platform's update policy.** A `PUT` on a resource replaces the whole of it: its `GET` returns an ETag, and the `PUT` needs it in `If-Match` (412 when it is stale, 428 when it is missing). A `PUT` or `DELETE` that names one member of a set in its path (a project, a repository, a CLA Manager, a CLA Maintainer) and `PUT /cla/me` are idempotent actions and need no `If-Match`.
+- **A child belongs to the object in the path.** Where a path names something below the checked object (a repository, a manager request, an organization of a foundation), the service checks that it belongs to that object and answers 404 when it does not. A signing request is returned only to its own caller.
+- **Lists come from the query service**, which shows a caller only the records they may see. The service offers single objects, the short lists that live inside one object, and activity (open point 4).
 - **No write in an impersonated session.** When LF staff view Self Serve as another user, reads run as that user and no write is accepted. How it is refused is in the architecture document.
 - **Refusals** that a client must tell apart, such as a sanctioned company, have a stable code in the error body. The codes are fixed before Self Serve builds against them.
 - **Check** is what the gateway checks before the call reaches the service:
@@ -40,7 +42,7 @@ The three webhooks are the only public routes of the service that change anythin
 
 ## The caller's own routes
 
-All are **signed in**, with no object to check. The service takes the identity from the token and never from the request. They hold only the caller's own profile and the caller's own activity. No route here returns or changes a CLA Group, a CCLA or a signature.
+All are **signed in**, with no object to check. The service takes the identity from the token and never from the request. They read and write only the caller's own records: the profile, the signing requests and the caller's own acknowledgement. No route here changes a CLA Group, a CCLA or another person's signature. The status route returns one fact about other objects: which signing entities of a company have a signed CCLA for a CLA Group.
 
 | Route | Replaces | What it does |
 |---|---|---|
@@ -59,14 +61,14 @@ The check is on `cla_group:{uid}`.
 | `GET /cla_groups/{uid}/documents/{type}` | `GET /v4/template/{claGroupID}/preview` | public | The ICLA or CCLA text as a PDF |
 | `POST /cla_groups` | `POST /v4/cla-group`, `POST /v4/cla-group/validate` | `writer_guard` on the `project` named in the request, and LF staff | Answer with the validation errors, so no separate validate route |
 | `PUT /cla_groups/{uid}` | `PUT /v4/cla-group/{claGroupID}` | `writer` | |
-| `PUT /cla_groups/{uid}/template` | `POST /v4/clagroup/{claGroupID}/template` | `writer` | |
+| `POST /cla_groups/{uid}/documents` | `POST /v4/clagroup/{claGroupID}/template` | `writer` | Create a new version of the group's CLA documents from a template |
 | `PUT`, `DELETE /cla_groups/{uid}/projects/{project_uid}` | `PUT .../enroll-projects`, `PUT .../unenroll-projects` | `writer` | Check that the project is under the group's foundation and in no other CLA Group |
 | `GET /cla_groups/{uid}/maintainers` | New | `auditor` | |
-| `PUT`, `DELETE /cla_groups/{uid}/maintainers/{username}` | New | `maintainer` | Say in the answer of the `PUT` whether the account was found. No lookup route before it |
+| `PUT`, `DELETE /cla_groups/{uid}/maintainers/{username}` | New | `maintainer` | By exact LF username. Say in the answer of the `PUT` whether the account was found, and limit attempts per caller. No lookup route before it |
 | `GET`, `PUT /cla_groups/{uid}/notifications` | New | `auditor`, `maintainer` | |
 | `GET /cla_groups/{uid}/repositories` | `GET /v4/project/{projectSFID}/github/organizations`, `.../github/repositories`, `.../gitlab/organizations`, `.../gitlab/repositories`, `GET .../gerrits` | `auditor` | GitHub organizations, GitLab groups and Gerrit instances with their repositories |
 | `PUT`, `DELETE /cla_groups/{uid}/github_repositories/{repository_id}` | `POST`, `DELETE /v4/project/{projectSFID}/github/repositories...` | `maintainer` | Enforce one repository, or stop |
-| `PUT /cla_groups/{uid}/gitlab_repositories` | `PUT /v4/project/{projectSFID}/gitlab/repositories` | `maintainer` | As for GitHub |
+| `PUT`, `DELETE /cla_groups/{uid}/gitlab_repositories/{repository_id}` | `PUT /v4/project/{projectSFID}/gitlab/repositories` | `maintainer` | As for GitHub: one repository per call |
 | `DELETE /cla_groups/{uid}/gerrit_instances/{gerrit_uid}` | `DELETE .../gerrits/{gerritID}` | `maintainer` | |
 | `GET /cla_groups/{uid}/activity` | `GET /v4/events/project/{projectSFID}` | `auditor` | Every entry names its CLA Group, and the company when the change belongs to a CCLA or an acknowledgement |
 | `GET /cla_groups/{uid}/exports/{name}` | The four `/v4/signatures/project/{claGroupID}/...` CSV and PDF routes, `GET /v4/events/project/{projectSFID}/csv` | `auditor`, and LF staff | Signature lists and activity as CSV, signed PDFs in bulk. See open point 3 |
@@ -79,8 +81,8 @@ The check is on `project:{project_uid}`, the foundation. These routes reach ever
 | Route | Replaces | Check | The service must also |
 |---|---|---|---|
 | `GET /cla/projects/{project_uid}/activity` | `GET /v4/events/foundation/{foundationSFID}` | `auditor_guard` | The activity of every CLA Group of the foundation, in one paged list |
-| `POST /cla/projects/{project_uid}/github_organizations`; `PUT`, `DELETE .../{organization}` | `POST`, `PUT .../config`, `DELETE /v4/project/{projectSFID}/github/organizations...` | `writer_guard`. See open point 7 | Connect an organization, change its settings (automatic enabling, branch protection) or remove it |
-| `POST /cla/projects/{project_uid}/gitlab_groups`; `PUT`, `DELETE .../{group_id}` | `POST /v4/project/{projectSFID}/gitlab/organizations`, `PUT .../gitlab/group/{gitLabGroupID}/config`, `DELETE .../gitlab/organization`, `GET /v4/gitlab/oauth/callback` | `writer_guard`. See open point 7 | As for GitHub. The `POST` takes the one-time code of the GitLab login that Self Serve received, and the service exchanges it itself |
+| `POST /cla/projects/{project_uid}/github_organizations`; `GET`, `PUT`, `DELETE .../{organization}` | `POST`, `PUT .../config`, `DELETE /v4/project/{projectSFID}/github/organizations...` | `writer_guard`. See open point 7 | Connect an organization, change its settings (automatic enabling, branch protection) or remove it |
+| `POST /cla/projects/{project_uid}/gitlab_groups`; `GET`, `PUT`, `DELETE .../{group_id}` | `POST /v4/project/{projectSFID}/gitlab/organizations`, `PUT .../gitlab/group/{gitLabGroupID}/config`, `DELETE .../gitlab/organization`, `GET /v4/gitlab/oauth/callback` | `writer_guard`. See open point 7 | As for GitHub. The `POST` takes the one-time code of the GitLab login that Self Serve received, and the service exchanges it itself |
 
 ## CCLA routes
 
@@ -92,9 +94,9 @@ The check is on `ccla:{uid}`.
 | `PUT /cclas/{uid}` | `PUT .../ecla-auto-create` | `manager` | The settings of the CCLA |
 | `GET /cclas/{uid}/document` | `GET /v4/signatures/{signatureID}/signed-document` | `auditor` | Serve the signed PDF itself, never a storage link |
 | `GET /cclas/{uid}/managers` | The two `.../cla-managers` routes | `auditor` | |
-| `PUT`, `DELETE /cclas/{uid}/managers/{username}` | `POST .../cla-manager`, `DELETE .../cla-manager/{userLFID}` | `manager` | Keep at least one manager. Say in the answer of the `PUT` whether the account was found. No lookup route before it |
-| `PUT /cclas/{uid}/first_manager/{username}` | `POST .../cla-manager/initial` | `first_manager_guard` | For people who can edit the company, as today. Only for a CCLA that has no CLA Manager, otherwise 409. Also 409 for an imported CCLA whose old list held names, none of them an LF account: the import marks it, and a new CLA Manager is a support request |
-| `POST /cclas/{uid}/manager_requests` | `POST .../cla-manager/requests` | signed in | The requester is the caller |
+| `PUT`, `DELETE /cclas/{uid}/managers/{username}` | `POST .../cla-manager`, `DELETE .../cla-manager/{userLFID}` | `manager` | Keep at least one manager. By exact LF username. Say in the answer of the `PUT` whether the account was found, and limit attempts per caller. No lookup route before it |
+| `POST /cclas/{uid}/first_manager/{username}` | `POST .../cla-manager/initial` | `first_manager_guard` | For people who can edit the company, as today. Only for a CCLA that has no CLA Manager, otherwise 409. Also 409 for an imported CCLA whose old list held names, none of them an LF account: the import marks it, and a new CLA Manager is a support request |
+| `POST /cclas/{uid}/manager_requests` | `POST .../cla-manager/requests` | signed in | The requester is the caller. Limit how often one caller can ask |
 | `GET /cclas/{uid}/manager_requests`; `POST .../{request_uid}/approve`, `.../deny` | `GET .../cla-manager/requests` and its approve and deny routes | `manager` | |
 | `POST /cclas/{uid}/approval_requests` | `POST /v4/notify-cla-managers` | signed in | The requester is the caller. E-mails the CLA Managers of this CCLA. Limit how often one caller can ask |
 | `GET`, `PUT /cclas/{uid}/approval_list` | `PUT /v4/signatures/project/{projectSFID}/company/{companyID}/clagroup/{claGroupID}/approval-list` | `auditor`, `manager` | |
@@ -154,8 +156,9 @@ The service publishes these records to the search index. It offers no list route
 | 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The three webhooks are public, not guarded by a team. The foundation routes are guarded by a `project`, which is not a type of this service, so they are under `/cla` too. Keep them there; the architects decide |
 | 2 | Today's Console shows a company's CLA Managers by name to a contributor who picks that company | Do not show them. `POST /cclas/{uid}/approval_requests` e-mails them. Product owner |
 | 3 | Exports | LF staff only until the product owner decides for CLA Maintainers |
-| 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object. The activity of a whole foundation is one more route, on the foundation's `project` |
+| 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object. The activity of a whole foundation is one more route, on the foundation's `project`. The search index keeps no history, so activity cannot come from the query service today |
 | 5 | The caller's own routes | The platform allows them only for the caller's own profile and activity. A signing request is the caller's own activity, and it is not a CLA Group, a CCLA or a signature. The architects decide |
 | 6 | Signing entities | One Account can sign under several names, each with its own CCLA for the same CLA Group. See open question 9 in [02](./02-authorization-model.md) |
 | 7 | A connected GitHub organization or GitLab group serves every CLA Group of its foundation | Guard connecting, changing and removing it by `writer_guard` on the foundation's `project`, so a CLA Maintainer of one group cannot do it. See open question 11 in [02](./02-authorization-model.md). The architects decide |
 | 8 | In the Project Lens only LF staff download a single signed PDF today. The signer and the company read their own without that limit | Not decided. If the limit stays, that download needs a relation of its own, because one route has one rule. Product owner |
+| 9 | Adding a CLA Manager or a CLA Maintainer answers whether the LF account exists | Keep it, with limits: exact username only, only for a caller who already holds the relation, limited per caller. The other way is a pending entry with the same answer in both cases. The architects decide |

@@ -29,7 +29,7 @@ type ccla
     define cla_group: [cla_group]
     define b2b_org: [b2b_org]
     define manager: [user]
-    define auditor: manager or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
+    define auditor: manager or first_manager_guard or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
     define first_manager_guard: writer from b2b_org
 
 type cla_signature
@@ -105,6 +105,7 @@ Differences from today, for the product owner to sign off:
 - **A CLA Manager's scope** becomes one CLA Group. Today it is one company and one project.
 - **A company's CLA data** is read only by people with a relation to that CCLA, to its company or to its CLA Group.
 - **Signing entities.** A CLA Manager can read the CCLAs of the other signing entities of the same company. Today the list of CLA Managers is per signing entity (see open question 9).
+- **The company side.** The people who can view or edit a company are whoever holds `auditor` or `writer` on its `b2b_org` in the platform's model. That reaches across the company's parent and child organizations, and it includes membership key contacts and the staff teams that hold a role on organizations. The product owner confirms that these people may read a company's CCLAs and approval lists.
 - **My CLAs.** An imported signature that carries a GitHub or GitLab account shows for a person only after they have proven that account. Today a matching e-mail address is enough (see open question 1).
 
 ## What the service publishes
@@ -122,9 +123,10 @@ The Gerrit check's client is added to its team by the platform's team tooling, n
 
 ## Rules outside the model
 
-These routes have no object to check. The service enforces the rule itself, and each one is listed in the route list.
+These routes have no relation to check. The service enforces the rule itself, and each one is listed in the route list.
 
 - **`/cla/me` routes.** Any signed-in user, acting only for themself.
+- **The template catalogue.** Any signed-in user reads the standard templates and previews one.
 - **Requests to the CLA Managers of a CCLA.** Any signed-in user can ask to become a CLA Manager or to be approved. The request records the caller and gives no permission.
 - **Impersonated sessions.** Read-only. No write is accepted when LF staff view Self Serve as another user.
 - **Webhooks from GitHub, GitLab and DocuSign.** Public. The service verifies each call.
