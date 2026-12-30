@@ -1,0 +1,199 @@
+# Copyright The Linux Foundation and each contributor to LFX.
+# SPDX-License-Identifier: MIT
+---
+name: EasyCLA authorization model (draft)
+model_file: ./model.fga
+
+# The story: project "foundation" has a child project "sub". Each has its own
+# CLA Group. Company "acme" has a CCLA with both groups, company "other" has
+# one with the foundation's group.
+tuples:
+  - {user: "project:foundation", relation: parent, object: "project:sub"}
+  - {user: "user:pat_project_writer", relation: writer, object: "project:foundation"}
+  - {user: "user:val_project_viewer", relation: auditor, object: "project:foundation"}
+  - {user: "user:sam_sub_writer", relation: writer, object: "project:sub"}
+
+  - {user: "project:foundation", relation: project, object: "cla_group:foundation_group"}
+  - {user: "project:sub", relation: project, object: "cla_group:sub_group"}
+  - {user: "user:mia_maintainer", relation: maintainer, object: "cla_group:foundation_group"}
+
+  - {user: "cla_group:foundation_group", relation: cla_group, object: "ccla:acme_foundation"}
+  - {user: "b2b_org:acme", relation: b2b_org, object: "ccla:acme_foundation"}
+  - {user: "ccla:acme_foundation", relation: ccla, object: "b2b_org:acme"}
+  - {user: "user:cara_cla_manager", relation: manager, object: "ccla:acme_foundation"}
+
+  - {user: "cla_group:sub_group", relation: cla_group, object: "ccla:acme_sub"}
+  - {user: "b2b_org:acme", relation: b2b_org, object: "ccla:acme_sub"}
+  - {user: "ccla:acme_sub", relation: ccla, object: "b2b_org:acme"}
+  - {user: "user:dan_cla_manager", relation: manager, object: "ccla:acme_sub"}
+
+  - {user: "cla_group:foundation_group", relation: cla_group, object: "ccla:other_foundation"}
+  - {user: "b2b_org:other", relation: b2b_org, object: "ccla:other_foundation"}
+  - {user: "ccla:other_foundation", relation: ccla, object: "b2b_org:other"}
+  - {user: "user:olga_other_manager", relation: manager, object: "ccla:other_foundation"}
+  - {user: "user:orla_org_viewer", relation: auditor, object: "b2b_org:acme"}
+  - {user: "user:erin_org_editor", relation: writer, object: "b2b_org:acme"}
+
+  - {user: "cla_group:foundation_group", relation: cla_group, object: "cla_signature:ian_icla"}
+  - {user: "user:ian_individual", relation: signer, object: "cla_signature:ian_icla"}
+  - {user: "ccla:acme_foundation", relation: ccla, object: "cla_signature:eve_acknowledgement"}
+  - {user: "user:eve_employee", relation: signer, object: "cla_signature:eve_acknowledgement"}
+
+  - {user: "user:gerrit-check@clients", relation: member, object: "team:cla_authorization_readers"}
+
+tests:
+  - name: project roles reach the CLA Group, and the parent project reaches the child's group
+    check:
+      - user: "user:pat_project_writer"
+        object: "cla_group:foundation_group"
+        assertions: {writer: true, maintainer: true, auditor: true}
+      - user: "user:pat_project_writer"
+        object: "cla_group:sub_group"
+        assertions: {writer: true, maintainer: true, auditor: true}
+      - user: "user:val_project_viewer"
+        object: "cla_group:foundation_group"
+        assertions: {writer: false, maintainer: false, auditor: true}
+      - user: "user:sam_sub_writer"
+        object: "cla_group:sub_group"
+        assertions: {writer: true}
+      - user: "user:sam_sub_writer"
+        object: "cla_group:foundation_group"
+        assertions: {writer: false, maintainer: false, auditor: false}
+
+  - name: a CLA Maintainer manages one CLA Group and nothing else
+    check:
+      - user: "user:mia_maintainer"
+        object: "cla_group:foundation_group"
+        assertions: {writer: false, maintainer: true, auditor: true}
+      - user: "user:mia_maintainer"
+        object: "cla_group:sub_group"
+        assertions: {writer: false, maintainer: false, auditor: false}
+      - user: "user:mia_maintainer"
+        object: "ccla:acme_foundation"
+        assertions: {manager: false, auditor: true}
+      - user: "user:mia_maintainer"
+        object: "ccla:acme_sub"
+        assertions: {manager: false, auditor: false}
+
+  - name: a CLA Manager changes their own CCLA and only views the company's other CCLAs
+    check:
+      - user: "user:cara_cla_manager"
+        object: "ccla:acme_foundation"
+        assertions: {manager: true, auditor: true}
+      - user: "user:cara_cla_manager"
+        object: "ccla:acme_sub"
+        assertions: {manager: false, auditor: true}
+      - user: "user:cara_cla_manager"
+        object: "ccla:other_foundation"
+        assertions: {manager: false, auditor: false}
+      - user: "user:cara_cla_manager"
+        object: "cla_group:foundation_group"
+        assertions: {writer: false, maintainer: false, auditor: false}
+
+  - name: project staff view a CCLA of their CLA Group but cannot change it
+    check:
+      - user: "user:pat_project_writer"
+        object: "ccla:acme_foundation"
+        assertions: {manager: false, auditor: true}
+      - user: "user:val_project_viewer"
+        object: "ccla:other_foundation"
+        assertions: {manager: false, auditor: true}
+
+  - name: people who can view the company read its CCLAs but cannot change them
+    check:
+      - user: "user:orla_org_viewer"
+        object: "ccla:acme_foundation"
+        assertions: {manager: false, auditor: true, first_manager_guard: false}
+      - user: "user:orla_org_viewer"
+        object: "ccla:acme_sub"
+        assertions: {manager: false, auditor: true}
+      - user: "user:orla_org_viewer"
+        object: "ccla:other_foundation"
+        assertions: {manager: false, auditor: false}
+
+  - name: people who can edit the company can name a first CLA Manager, and nothing more
+    check:
+      - user: "user:erin_org_editor"
+        object: "ccla:acme_foundation"
+        assertions: {manager: false, auditor: true, first_manager_guard: true}
+      - user: "user:erin_org_editor"
+        object: "ccla:other_foundation"
+        assertions: {manager: false, auditor: false, first_manager_guard: false}
+      - user: "user:cara_cla_manager"
+        object: "ccla:acme_sub"
+        assertions: {first_manager_guard: false}
+      - user: "user:pat_project_writer"
+        object: "ccla:acme_foundation"
+        assertions: {first_manager_guard: false}
+
+  - name: only people of the company can open its Company Lens
+    check:
+      - user: "user:cara_cla_manager"
+        object: "b2b_org:acme"
+        assertions: {nav_guard: true, cla_manager: true}
+      - user: "user:orla_org_viewer"
+        object: "b2b_org:acme"
+        assertions: {nav_guard: true, cla_manager: false}
+      - user: "user:pat_project_writer"
+        object: "b2b_org:acme"
+        assertions: {nav_guard: false}
+      - user: "user:olga_other_manager"
+        object: "b2b_org:acme"
+        assertions: {nav_guard: false}
+
+  - name: an individual CLA belongs to its signer and to the CLA Group's side
+    check:
+      - user: "user:ian_individual"
+        object: "cla_signature:ian_icla"
+        assertions: {signer: true, auditor: true, writer: false}
+      - user: "user:mia_maintainer"
+        object: "cla_signature:ian_icla"
+        assertions: {writer: true, auditor: true}
+      - user: "user:val_project_viewer"
+        object: "cla_signature:ian_icla"
+        assertions: {writer: false, auditor: true}
+      - user: "user:cara_cla_manager"
+        object: "cla_signature:ian_icla"
+        assertions: {writer: false, auditor: false}
+      - user: "user:eve_employee"
+        object: "cla_signature:ian_icla"
+        assertions: {auditor: false}
+
+  - name: an acknowledgement belongs to its signer and to the company's CLA Managers
+    check:
+      - user: "user:eve_employee"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {signer: true, auditor: true, writer: false}
+      - user: "user:cara_cla_manager"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: true, auditor: true}
+      - user: "user:dan_cla_manager"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: true}
+      - user: "user:mia_maintainer"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: true}
+      - user: "user:olga_other_manager"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: false}
+
+  - name: people who can view the company read its employees' acknowledgements, and no ICLA
+    check:
+      - user: "user:orla_org_viewer"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: true}
+      - user: "user:erin_org_editor"
+        object: "cla_signature:eve_acknowledgement"
+        assertions: {writer: false, auditor: true}
+      - user: "user:orla_org_viewer"
+        object: "cla_signature:ian_icla"
+        assertions: {writer: false, auditor: false}
+
+  - name: the Gerrit login check is a machine client in a team
+    check:
+      - user: "user:gerrit-check@clients"
+        object: "team:cla_authorization_readers"
+        assertions: {member: true}
+      - user: "user:pat_project_writer"
+        object: "team:cla_authorization_readers"
+        assertions: {member: false}
