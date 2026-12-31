@@ -160,7 +160,7 @@ The service calls no v1 service. Organizations are the platform's `b2b_org`. The
 
 The service writes no LDAP group. Gerrit learns who is covered from the Auth0 login action, as today. The group updates that today's system still sends to the LF LDAP groups are not rebuilt.
 
-A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. About 470 of the approved CCLAs are in this group today: about 390 CCLAs of 361 Accounts that the platform does not know, and 75 CCLAs of companies whose record has no usable Account id.
+A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. Its CLA Managers keep `manager` on it and the routes of the CCLA work for them, but Self Serve has no page for a company the platform does not know. The company gets its page when it becomes a `b2b_org`, which is a change of the member service's data and not of this service. About 470 of the approved CCLAs are in this group today: about 390 CCLAs of 361 Accounts that the platform does not know, and 75 CCLAs of companies whose record has no usable Account id.
 
 ## Inbound
 
@@ -173,11 +173,14 @@ Each of the three object types has its own root path, named after the type. A ro
 | `GET /cla_groups/{uid}` and its CLA documents | None. Public fields only |
 | `POST /cla_groups` | `writer_guard` on the `project` named in the request, and `member` on `team:lf-staff` |
 | `GET /cla_groups/{uid}/exports/{name}`: signature lists and activity as CSV, signed PDFs in bulk | `auditor` on `cla_group:{uid}`, and `member` on `team:lf-staff` |
+| `GET /cla_groups/{uid}/signed_documents/{record_uid}`: one signed ICLA or CCLA of the group, as a PDF | `auditor` on `cla_group:{uid}`, and `member` on `team:lf-staff` |
 | Other routes under `/cla_groups/{uid}` | `writer`, `maintainer` or `auditor` on `cla_group:{uid}` |
-| `GET /projects/{project_uid}/cla_activity`: the activity of every CLA Group of a foundation, in one paged list | `auditor_guard` on the foundation's `project` |
-| Routes under `/projects/{project_uid}/cla_github_organizations` and `/projects/{project_uid}/cla_gitlab_groups`: connect, change or remove one | `writer_guard` on the foundation's `project` |
+| `GET /projects/{project_uid}/cla_activity`: the activity of every CLA Group of a foundation, in one paged list | `auditor_guard` on `project:{project_uid}` |
+| Routes under `/projects/{project_uid}/cla_github_organizations` and `/projects/{project_uid}/cla_gitlab_groups`: connect, change or remove one | `writer_guard` on `project:{project_uid}` |
+| `GET /cclas/{uid}/document`: the signed CCLA, as a PDF | `company_auditor` on `ccla:{uid}` |
 | Other routes under `/cclas/{uid}` | `manager`, `auditor` or `first_manager_guard` on `ccla:{uid}` |
-| Routes under `/cla_signatures/{uid}` | `writer`, `auditor` or `signer` on `cla_signature:{uid}` |
+| `GET /cla_signatures/{uid}/document`: the signed ICLA, as a PDF | `signer` on `cla_signature:{uid}` |
+| Other routes under `/cla_signatures/{uid}` | `writer`, `auditor` or `signer` on `cla_signature:{uid}` |
 | `GET /cla/authorizations/{cla_group_uid}/{username}` | `member` on `team:cla_authorization_readers` |
 | `/cla/me/...` | A signed-in user. No object |
 | `GET /cla/templates`, `POST /cla/templates/preview` | A signed-in user. The catalogue of standard CLA texts belongs to no object |
@@ -186,9 +189,11 @@ Each of the three object types has its own root path, named after the type. A ro
 
 Every guard checks one relation on one object. A route that needs two conditions has two checks at the gateway. The service decides nothing about who may act on an object. What it checks itself are rules about the state of the data, the same for every caller the gateway lets through, such as the 409 below.
 
-LF staff is such a second condition: membership of the platform team `team:lf-staff`, checked after the relation on the object. As today, it limits creating a CLA Group and the exports. A single signed PDF has no such limit: it is read with `auditor` on the signature or the CCLA.
+LF staff is such a second condition: membership of the platform team `team:lf-staff`, checked after the relation on the object. As today, it limits creating a CLA Group, the exports and the download of a signed PDF on the project side. A signed PDF holds personal data, so reading a record does not open its PDF. The signer downloads their own signed ICLA, and the company side downloads its signed CCLA, each on the route of that object. On the project side a signed PDF is downloaded through its CLA Group, and only by LF staff. The service answers 404 when the document does not belong to the CLA Group in the path.
 
 One route under `/cclas/{uid}` names the first CLA Manager of a CCLA that has none. It is guarded by `first_manager_guard`. The service answers 409 when the CCLA already has a CLA Manager: that is a rule about the state of the CCLA, not about the caller. An imported CCLA whose list of CLA Managers held names, none of them an LF account, answers 409 too, as today. The import marks such a CCLA, and a new CLA Manager for it is a support request. This is a route of its own, not the route that adds a CLA Manager: the two have different callers and different limits. The check and the insert are one transaction, so two calls at once give one CLA Manager and one 409.
+
+The routes under `/projects/{project_uid}/` are for a foundation, which is a project that a CLA Group was created under. The gateway checks the relation on the project in the path, whichever project that is. The service then checks the state. It answers 409 to connecting an organization or group when the project in the path is not the foundation of a CLA Group, and 404 when an organization or group does not belong to the project in the path. So a role on a child project of a foundation does not connect, change or remove the foundation's organizations: only a role on the foundation does. `cla_activity` lists the CLA Groups whose foundation is the project in the path, and is empty for any other project.
 
 On every route that is not public the service validates the gateway JWT (its signature with Heimdall's keys, the issuer and the service's audience) and refuses a request without a valid one.
 
@@ -198,7 +203,7 @@ The service reads the principal from the gateway JWT in three cases only:
 - **Requests on behalf of the caller.** A signing request, a request to become a CLA Manager and a request for approval record the caller as the requester. The caller needs no relation to ask. What is created gives the caller no permission until someone with the permission acts on it.
 - **The activity log.** Every change to a CLA Group, a CCLA or a signature records who made it. The principal is used only to write that entry. Whether the change is allowed was decided by the guard. Every entry names its CLA Group, and the company when the change belongs to a CCLA or an acknowledgement, so the activity of a CLA Group, of a CCLA and of a foundation all show it.
 
-An impersonated session is read-only. When LF staff view Self Serve as another user, the access token is issued for that user and carries the `act` claim with the staff member (token exchange, RFC 8693). Reads run as that user, so support sees what the user sees. No write is accepted with such a token: the activity log would record the wrong person. The gateway refuses a token with `act` on every write route of the service, so the rule does not depend on each route of the UI. This is planned and needs a platform change, because the gateway JWT carries only the principal today. Self Serve refuses every CLA write during impersonation too, as it does for the other products. Creating a person's contributor record and attaching imported records to it is a write too, `PUT /cla/me`, so it never runs in an impersonated session: support sees only what is already attached.
+An impersonated session is read-only. When LF staff view Self Serve as another user, the access token is issued for that user by token exchange (RFC 8693). Reads run as that user, so support sees what the user sees. No write is accepted with such a token: the activity log would record the wrong person. The gateway refuses such a token on every write route of the service, so the rule does not depend on each route of the UI. This is planned and needs two platform changes: the token exchange names the staff member in the token, in the `act` claim, and the gateway reads that claim. Today the gateway JWT carries only the principal. Self Serve refuses every CLA write during impersonation too, as it does for the other products. Creating a person's contributor record and attaching imported records to it is a write too, `PUT /cla/me`, so it never runs in an impersonated session: support sees only what is already attached.
 
 The service serves no collection of its three types. The CLA Groups, CCLAs and signatures a caller may see come from the query service, My CLAs included. What the service serves itself are the lists inside one object (its CLA Managers, its approval list, its repositories), the exports, and activity. The platform can keep a history of an indexed record, but an activity entry is more than a change of one record: it also covers approval lists, CLA Managers, CLA Maintainers, repositories and requests, and it names its CLA Group and its company, so that one list can show a CLA Group, a CCLA or a whole foundation.
 
@@ -320,7 +325,8 @@ type ccla
     define cla_group: [cla_group]
     define b2b_org: [b2b_org]
     define manager: [user]
-    define auditor: manager or first_manager_guard or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
+    define company_auditor: manager or first_manager_guard or cla_manager from b2b_org or auditor from b2b_org
+    define auditor: company_auditor or auditor from cla_group
     define first_manager_guard: writer from b2b_org
 
 type cla_signature
@@ -346,11 +352,12 @@ Three relations are added to the existing `b2b_org` type:
 | | | `maintainer` | The group's CLA Maintainers, and its writers | Repositories, invalidate an ICLA, add and remove CLA Maintainers, notification switches |
 | | | `auditor` | People with the View role on any project of the group, and everyone above | Read the group's repositories, signatures and activity |
 | `ccla` | One signed corporate CLA: of one signing entity of a company, for one CLA Group | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
-| | | `auditor` | Its managers, the CLA Managers of the company's other CCLAs, the people who can view or edit the company, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
+| | | `company_auditor` | Its managers, the CLA Managers of the company's other CCLAs, and the people who can view or edit the company | Download the signed CCLA |
+| | | `auditor` | The company side above, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
 | | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. It is also part of `auditor`, so the same people read the CCLA |
-| `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers; the My CLAs list |
+| `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers; the My CLAs list; download their own signed ICLA |
 | | | `writer` | ICLA: the group's maintainers. Acknowledgement: the CCLA's managers | Invalidate it |
-| | | `auditor` | The signer, and the auditors of its CLA Group or CCLA | Read it and download the signed PDF |
+| | | `auditor` | The signer, and the auditors of its CLA Group or CCLA | Read it |
 | `b2b_org` | A company (existing type) | `nav_guard` | The company's auditors and its CLA Managers | Open the Company Lens. Checked by the UI only |
 
 An ICLA carries only `cla_group`, and an acknowledgement carries only `ccla`. So CLA Maintainers invalidate ICLAs, and CLA Managers invalidate their employees' acknowledgements.
