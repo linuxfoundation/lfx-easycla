@@ -1,0 +1,23 @@
+# Copyright The Linux Foundation and each contributor to LFX.
+# SPDX-License-Identifier: MIT
+
+# This job is installed explicitly, never as part of the service rollout.
+enabled: false
+stage: dev
+# import upserts and resumes. prepare-users fills only the check cache.
+# clean explicitly empties service tables after a full preflight.
+mode: import
+userCheckHours: 0
+onDemandReadUnits: 256
+image:
+  repository: ghcr.io/linuxfoundation/lfx-easycla-import
+  digest: ""
+imagePullSecrets: []
+readerRoleArn: ""
+natsURL: nats://lfx-platform-nats.lfx.svc.cluster.local:4222
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi

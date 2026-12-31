@@ -66,7 +66,7 @@ erDiagram
 
 The three types of [02](./02-authorization-model.md) are `cla_groups` (`cla_group`), `cclas` (`ccla`) and `signatures` (`cla_signature`). Their ids are the object ids in OpenFGA.
 
-`signing_entities` is not a company object. EasyCLA keeps no company profile and no company roles, as 02 says. It keeps three things that only EasyCLA has: the name a company signs under, the link to the platform's `b2b_org`, and the stored sanctions gate. One `b2b_org` can have several rows. Whether it stays a table depends on the answer to the signing entity question on 02 (open point 1).
+`signing_entities` is not a company object. EasyCLA keeps no company profile and no company roles, as 02 says. It keeps three things that only EasyCLA has: the name a company signs under, an optional link to the platform's `b2b_org`, and the stored sanctions gate. One `b2b_org` can have several rows. Whether it stays a table depends on the answer to the signing entity question on 02 (open point 1).
 
 ## Designed from the queries
 
@@ -115,7 +115,7 @@ A relational schema could demand more than DynamoDB did. These counts decide whi
 
 ## Field mapping
 
-All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
+Of the 246 attributes observed in the twelve tables during the inventory, the importer maps 173 and omits 73. It also handles the optional GitLab group list defined by the legacy service. For every table the first list says where an attribute goes, the second why one is left out. Rules that hold everywhere: a time goes through the one parser of 03 and becomes UTC; a string is trimmed; an empty string, a NULL and the words `None` and `null` are no value; a Salesforce project id is looked up for its v2 project uid, and a row that cannot be mapped is reported.
 
 ### `signatures`
 
@@ -123,7 +123,7 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 
 | Attribute | Target | Rule |
 |---|---|---|
-| `signature_id` | `cclas`: `id`, `signed_document_key`; `signatures`: `id`, `signed_document_key` | kept as it is; it also gives the storage key of the signed PDF, today `contract-group/<CLA Group id>/icla/<user id>/<signature id>.pdf` or `.../ccla/<company id>/<signature id>.pdf`, written before user rows are merged (open point 4) |
+| `signature_id` | `cclas`: `id`, `signed_document_key`; `signatures`: `id`, `signed_document_key` | keep the ID. For signed ICLAs and CCLAs, the expected PDF key is `contract-group/<CLA Group id>/icla/<user id>/<signature id>.pdf` or `.../ccla/<company id>/<signature id>.pdf`, using the original user ID before merging (open point 4). Leave `signed_document_key` null for acknowledgements |
 | `signature_type` | `signatures`: `kind` | `ccla` rows go to `cclas`; `cla` without a company is `icla`; `cla` with a company and `ecla` are `acknowledgement` |
 | `signature_reference_id` | `cclas`: `signing_entity_id`; `signatures`: `user_id` | the company id of a CCLA row, the user id of the other rows |
 | `signature_project_id` | `cclas`: `cla_group_id`; `signatures`: `cla_group_id` | a row whose CLA Group does not exist is reported |
@@ -131,7 +131,7 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 | `signature_approved` | `cclas`: `approved`; `signatures`: `approved` | a row without the attribute is not approved, as today, and is reported (4 signed rows) |
 | `signature_document_major_version` | `cclas`: `document_major_version`; `signatures`: `document_major_version` |  |
 | `signature_document_minor_version` | `cclas`: `document_minor_version`; `signatures`: `document_minor_version` |  |
-| `signature_envelope_id` | `cclas`: `docusign_envelope_id`; `signatures`: `docusign_envelope_id` | the `EnvelopeID` inside the stored DocuSign answer wins when the row has one: it differs on 3,367 signed rows, all of them Completed |
+| `signature_envelope_id` | `cclas`: `docusign_envelope_id`; `signatures`: `docusign_envelope_id` | Prefer the `EnvelopeID` in the stored XML. In the initial inventory the IDs differed on 3,367 signed rows with completed XML. Some manual agreements share an envelope. Review unresolved cases by signature ID without changing approval. |
 | `signature_embargo_acked` | `cclas`: `embargo_acked`; `signatures`: `embargo_acked` |  |
 | `signature_return_url_type` | `signatures`: `signed_via` | in lower case: `github`, `gitlab`, `gerrit`; today's rule: a `github:` or `gitlab:` entry of `signature_acl` decides first, this attribute second (61,479 of the 99,455 signed ICLAs and acknowledgements have no value here) |
 | `signed_on` | `cclas`: `signed_on`; `signatures`: `signed_on` | first that exists: `signed_on`, `user_docusign_date_signed`, `date_created` |
@@ -139,7 +139,7 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 | `date_created` | `cclas`: `created_on`; `signatures`: `created_on` |  |
 | `approx_date_created` | `cclas`: `created_on`, `created_on_is_approximate`; `signatures`: `created_on`, `created_on_is_approximate` | used when `date_created` is missing, with the flag set |
 | `date_modified` | `cclas`: `updated_on`; `signatures`: `updated_on` |  |
-| `signature_acl` | `ccla_managers`: `username`; `signatures`: `signed_via`, `signer_github_id` | CCLA rows: one row per entry that the auth service knows as an LF account, read from a string set or a list; 460 of the 4,344 entries on approved CCLAs are no LF account, they get no row and are listed (291 approved CCLAs are then without a CLA Manager, next to the 145 with no list). Other rows: a `github:` or `gitlab:` entry gives `signed_via`, and the number in `github:<id>` gives `signer_github_id` when `user_github_id` is missing |
+| `signature_acl` | `ccla_managers`: `username`, `cclas`: `first_manager_requires_support`, `signatures`: `signed_via`, `signer_github_id` | CCLAs keep one manager per confirmed LF account. The import reports unconfirmed names. In the original inventory, 460 of 4,344 entries on approved CCLAs had no LF account. That left 291 CCLAs with only unconfirmed names and 145 with an empty list. Other rows: a `github:` or `gitlab:` entry gives `signed_via`, and the number in `github:<id>` gives `signer_github_id` when `user_github_id` is missing |
 | `signatory_name` | `cclas`: `signatory_name` | the signatory named when the CCLA was requested |
 | `signing_entity_name` | `cclas`: `signing_entity_name` | the name as it was signed; present on 1,142 of the 3,229 signed CCLAs, then `signature_reference_name`, then the signing entity's name |
 | `auto_create_ecla` | `cclas`: `auto_create_ecla` |  |
@@ -163,13 +163,17 @@ All 246 attributes of the twelve imported tables: 173 are imported, 73 are not. 
 | `gitlab_username_approval_list` | `approval_list_entries`: `criteria`, `value`, `active` | as `email_whitelist`, criteria `gitlab_username` |
 | `signature_reference_name` | `cclas`: `signing_entity_name` | second choice for the signing entity name of a CCLA: the company name copied when the CCLA was requested |
 
+The legacy service also writes `gitlab_org_approval_list`. The inventory found no values for it. Each value follows the same rules as `email_whitelist`, with `gitlab_org` as the criterion in `approval_list_entries`.
+
+[Migration 004](../../backend/db/migrations/004_first_manager_support.up.sql) adds `cclas.first_manager_requires_support`. The import sets it for a nonempty list with no confirmed LF account. An empty list or any confirmed manager leaves it false. The first-manager route returns 409 if the flag is true or a manager exists. Support clears the flag when it assigns a verified manager. The check survives cleanup of import warnings.
+
 Not imported:
 
 | Attribute | Why |
 |---|---|
 | `signature_reference_type` | Decides the target table: `company` to `cclas`, `user` to `signatures` |
-| `signature_signed` | Import filter: only signed rows are imported; the report lists the 82 unsigned rows whose stored DocuSign answer says Completed (64 CCLAs, 34 of them switched off on purpose in #3958, and 18 ICLAs) |
-| `user_docusign_raw_xml` | DocuSign's raw answer with personal data; DynamoDB stays as the archive (03, open point 4); only its `EnvelopeID` is read, see `signature_envelope_id` |
+| `signature_signed` | Import only signed rows. Report unsigned rows with a completed DocuSign envelope separately. A recipient can finish while the envelope is still sent. |
+| `user_docusign_raw_xml` | DocuSign's raw answer with personal data; DynamoDB stays as the archive (03, open point 4); read the envelope ID for signed rows and the envelope status for unsigned rows |
 | `signature_sign_url` | Link of the signing step, used once |
 | `signature_callback_url` | As `signature_sign_url` |
 | `signature_return_url` | As `signature_sign_url` |
@@ -191,7 +195,7 @@ Not imported:
 | Attribute | Target | Rule |
 |---|---|---|
 | `user_id` | `users`: `id` | kept as it is |
-| `lf_username` | `users`: `username` | trimmed; the words `None` and `null` are no value; set only when the value is an LF account at the auth service and that account holds one of the row's addresses or the same GitHub account - no lookup by e-mail; a dropped value is listed (19,284 of the 36,826 signer rows with a value are no LF account, so about 21% of the signers keep a username) |
+| `lf_username` | `users`: `username` | trimmed; the words `None` and `null` are no value; requires an LF account with a matching verified email or GitHub login. A login match requires a positive source ID and produces a warning if no email matched. The auth service supplies the login only. The importer never searches by email. A dropped value is listed (19,284 of the 36,826 signer rows with a value are no LF account, so about 21% of the signers keep a username) |
 | `user_name` | `users`: `name` |  |
 | `note` | `users`: `note` |  |
 | `date_created` | `users`: `created_on` |  |
@@ -223,7 +227,7 @@ Not imported:
 | `company_id` | `signing_entities`: `id` | kept as it is |
 | `company_name` | `signing_entities`: `name` | trimmed |
 | `signing_entity_name` | `signing_entities`: `signing_entity_name` | trimmed |
-| `company_external_id` | `signing_entities`: `b2b_org_uid`, `legacy_external_id` | always kept in `legacy_external_id`; `b2b_org_uid` is set when it is a Salesforce Account id, in its 18-character form |
+| `company_external_id` | `signing_entities`: `b2b_org_uid`, `legacy_external_id` | keep the original in `legacy_external_id`. Set `b2b_org_uid` only when member-service returns the matching Account. Otherwise report the unlinked company and keep its CCLAs and signatures |
 | `is_sanctioned` | `signing_entities`: `is_sanctioned` |  |
 | `sanction_origin` | `signing_entities`: `sanction_origin` |  |
 | `sanctioned_date` | `signing_entities`: `sanctioned_on` |  |
@@ -249,8 +253,8 @@ Not imported:
 | `project_id` | `cla_groups`: `id` | kept as it is |
 | `project_name` | `cla_groups`: `name` | trimmed |
 | `project_description` | `cla_groups`: `description` |  |
-| `foundation_sfid` | `cla_groups`: `legacy_foundation_sfid`, `foundation_project_uid` | the v2 project uid is looked up; `project_external_id` is used when it is missing |
-| `project_external_id` | `cla_groups`: `legacy_foundation_sfid` | only when `foundation_sfid` is missing |
+| `foundation_sfid` | `cla_groups`: `legacy_foundation_sfid`, `foundation_project_uid` | Look up the selected foundation in v2. Keep an explicit group foundation and report conflicting project links. |
+| `project_external_id` | `cla_groups`: `legacy_foundation_sfid` | Only when neither the group nor its linked projects give a foundation. |
 | `project_icla_enabled` | `cla_groups`: `icla_enabled` |  |
 | `project_ccla_enabled` | `cla_groups`: `ccla_enabled` |  |
 | `project_ccla_requires_icla_signature` | `cla_groups`: `ccla_requires_icla` |  |
@@ -271,7 +275,7 @@ Fields of one entry of `project_individual_documents` or `project_corporate_docu
 | `document_content_type` | `cla_group_documents`: `content_type` |  |
 | `(the entry has no id)` | `cla_group_documents`: `id` | a `uuid5` of the CLA Group, the type, the version and `document_creation_date`: the 194 production documents get 194 ids (164 without the date) |
 | `document_file_id` | `cla_group_documents`: `file_id` |  |
-| `document_s3_url` | `cla_group_documents`: `storage_key` | the object key; the bucket is configuration |
+| `document_s3_url` | `cla_group_documents`: `storage_key` | keep the decoded object key from the legacy bucket for this stage. Only when the URL is absent and the content type starts with `storage+`, use the file ID as the key. Report invalid, missing and cross-stage references and leave the key empty |
 | `document_author_name` | `cla_group_documents`: `author_name` |  |
 | `document_legal_entity_name` | `cla_group_documents`: `legal_entity_name` |  |
 | `document_preamble` | `cla_group_documents`: `preamble` |  |
@@ -297,7 +301,7 @@ Not imported:
 |---|---|---|
 | `project_sfid` | `cla_group_projects`: `legacy_project_sfid`, `project_uid`, `id` | the v2 project uid is looked up; `id` is a `uuid5` of the legacy id |
 | `cla_group_id` | `cla_group_projects`: `cla_group_id` | a row without one is reported |
-| `foundation_sfid` | `cla_group_projects`: `is_foundation` | true when it equals `project_sfid` |
+| `foundation_sfid` | `cla_group_projects`: `is_foundation`, `cla_groups`: `legacy_foundation_sfid`, `foundation_project_uid` | Set the flag when the SFID equals `project_sfid`. A single distinct linked foundation fills a missing group foundation. If links disagree, report the conflict and leave the missing foundation unset. |
 | `note` | `cla_group_projects`: `note` |  |
 | `date_created` | `cla_group_projects`: `created_on` |  |
 | `date_modified` | `cla_group_projects`: `updated_on` |  |

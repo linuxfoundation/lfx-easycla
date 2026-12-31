@@ -1,0 +1,7 @@
+# Copyright The Linux Foundation and each contributor to LFX.
+# SPDX-License-Identifier: MIT
+apiVersion: v2
+name: easycla-import
+description: One-off import of EasyCLA into the platform PostgreSQL database
+type: application
+version: 0.1.0
