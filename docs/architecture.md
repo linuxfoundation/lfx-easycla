@@ -135,7 +135,7 @@ flowchart LR
 | Postgres | Owned | All data of the service | SQL, schema `easycla` on the platform's shared instance | The service's own database user; password from the secret store | Planned |
 | S3 bucket | Owned | Signed PDFs and CLA document PDFs | S3 API | IAM role of the service's Kubernetes service account. Private bucket, no public or presigned links | Planned |
 | Cloud secret store | Outbound | Every secret of the service | AWS API, through the platform's secrets operator, which copies the secrets into the service's Kubernetes secret | IAM role of the service's Kubernetes service account. No stored credential for the store | Planned |
-| fga-sync and OpenFGA | Outbound | Publish the relations of the service's three object types, and one reference on `b2b_org` | NATS `lfx.fga-sync.update_access`, `lfx.fga-sync.delete_access`. The reference on `b2b_org` needs an operation that does not exist yet | NATS in the cluster, no per-client credential (see below the table), as the platform does today | Planned |
+| fga-sync and OpenFGA | Outbound | Publish the relations of the service's three object types | NATS `lfx.fga-sync.update_access`, `lfx.fga-sync.delete_access` | NATS in the cluster, no per-client credential (see below the table), as the platform does today | Planned |
 | Indexer and query service | Outbound | Publish `cla_group`, `ccla` and `cla_signature` records for lists and search | NATS `lfx.index.cla_group`, `lfx.index.ccla`, `lfx.index.cla_signature` | NATS in the cluster. Every index message carries a service token in its `authorization` header: the indexer refuses a message without one | Planned |
 | E-mail service | Outbound | All e-mail | NATS request `lfx.email-service.send_email` | NATS in the cluster, no per-client credential (see below the table). Templates are in this repository | Planned |
 | Auth service | Outbound | Resolve an e-mail address to an LF username; read the GitHub and GitLab accounts linked to an LF account | NATS request `lfx.auth-service.email_to_username`, `lfx.auth-service.user_account.read` | NATS in the cluster, no per-client credential (see below the table). Narrow lookups for one user | Planned. The lookup exists; it returns a login name today, not the account id |
@@ -160,7 +160,7 @@ The service calls no v1 service. Organizations are the platform's `b2b_org`. The
 
 The service writes no LDAP group. Gerrit learns who is covered from the Auth0 login action, as today. The group updates that today's system still sends to the LF LDAP groups are not rebuilt.
 
-A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference, so no Company Lens shows it. Its CLA Managers keep `manager` on it and the routes of the CCLA work for them, but Self Serve has no page for a company the platform does not know. The company gets its page when it becomes a `b2b_org`, which is a change of the member service's data and not of this service. About 470 of the approved CCLAs are in this group today: about 390 CCLAs of 361 Accounts that the platform does not know, and 75 CCLAs of companies whose record has no usable Account id.
+A new CCLA is always signed for a `b2b_org`. An imported company that the platform does not know as a `b2b_org` keeps its CCLAs and signatures: they are legal records and still decide pull request checks. Such a CCLA has no `b2b_org` reference. Its CLA Managers find it in the list of the CCLAs they manage and use its routes like any other CCLA. Nobody reads it through a role on the company, because the platform has no company to hold that role. About 470 of the approved CCLAs are in this group today: about 390 CCLAs of 361 Accounts that the platform does not know, and 75 CCLAs of companies whose record has no usable Account id.
 
 ## Inbound
 
@@ -325,7 +325,7 @@ type ccla
     define cla_group: [cla_group]
     define b2b_org: [b2b_org]
     define manager: [user]
-    define company_auditor: manager or first_manager_guard or cla_manager from b2b_org or auditor from b2b_org
+    define company_auditor: manager or first_manager_guard or auditor from b2b_org
     define auditor: company_auditor or auditor from cla_group
     define first_manager_guard: writer from b2b_org
 
@@ -338,13 +338,9 @@ type cla_signature
     define auditor: signer or writer or auditor from cla_group or auditor from ccla
 ```
 
-Three relations are added to the existing `b2b_org` type:
+Nothing is added to the existing `b2b_org` type, and the service writes no tuple on it. A role is held on one object. A CLA Manager holds a role on one CCLA, not on the company, so a CLA Manager reads and changes the CCLAs they manage and no other. The people with a role on the company read all its CCLAs. A person who starts a CCLA becomes its first CLA Manager, so being a CLA Manager of one CCLA says nothing about the company's other CCLAs, their approval lists or their employees.
 
-```
-    define ccla: [ccla]
-    define cla_manager: manager from ccla
-    define nav_guard: auditor or cla_manager
-```
+To show a CLA Manager their companies, Self Serve asks the query service for the CCLAs on which the person holds `manager` directly. That list needs no relation on `b2b_org`, and it includes a CCLA whose company the platform does not know.
 
 | Type | One object is | Relation | Who holds it | What it guards |
 |---|---|---|---|---|
@@ -352,13 +348,12 @@ Three relations are added to the existing `b2b_org` type:
 | | | `maintainer` | The group's CLA Maintainers, and its writers | Repositories, invalidate an ICLA, add and remove CLA Maintainers, notification switches |
 | | | `auditor` | People with the View role on any project of the group, and everyone above | Read the group's repositories, signatures and activity |
 | `ccla` | One signed corporate CLA: of one signing entity of a company, for one CLA Group | `manager` | The CLA Managers of this CCLA | CLA Managers, approval list, settings |
-| | | `company_auditor` | Its managers, the CLA Managers of the company's other CCLAs, and the people who can view or edit the company | Download the signed CCLA |
+| | | `company_auditor` | Its managers, and the people who can view or edit the company | Download the signed CCLA |
 | | | `auditor` | The company side above, and the auditors of its CLA Group | Read the CCLA, its managers, approval list and activity |
 | | | `first_manager_guard` | The people who can edit the company | Name the first CLA Manager of a CCLA that has none. It is also part of `auditor`, so the same people read the CCLA |
 | `cla_signature` | An ICLA, or an employee's acknowledgement under a CCLA | `signer` | The person who signed | Message the company's CLA Managers; the My CLAs list; download their own signed ICLA |
 | | | `writer` | ICLA: the group's maintainers. Acknowledgement: the CCLA's managers | Invalidate it |
 | | | `auditor` | The signer, and the auditors of its CLA Group or CCLA | Read it |
-| `b2b_org` | A company (existing type) | `nav_guard` | The company's auditors and its CLA Managers | Open the Company Lens. Checked by the UI only |
 
 An ICLA carries only `cla_group`, and an acknowledgement carries only `ccla`. So CLA Maintainers invalidate ICLAs, and CLA Managers invalidate their employees' acknowledgements.
 
@@ -389,17 +384,12 @@ Every relation is derived from a row in Postgres and published through the outbo
 |---|---|
 | A project of a CLA Group | `project` on `cla_group` |
 | A CLA Maintainer | `maintainer` on `cla_group` |
-| A signed CCLA | `cla_group` and `b2b_org` on `ccla`; `ccla` on the company's `b2b_org` |
+| A signed CCLA | `cla_group` and `b2b_org` on `ccla` |
 | A CLA Manager | `manager` on `ccla` |
 | A signed ICLA | `cla_group` and `signer` on `cla_signature` |
 | An acknowledgement | `ccla` and `signer` on `cla_signature` |
 
-The `ccla` tuple on `b2b_org` is the only tuple the service needs on a type it does not own. It is what lets a CLA Manager open the Company Lens of their company. It is one reference, added when a CCLA is signed and removed when the CCLA is removed. It is never the full state of the `b2b_org` object, which the member service owns. A CCLA without a `b2b_org` has no such tuple.
-
-fga-sync cannot write this tuple today: `update_access` replaces the full state of an object, and `member_put` and `member_remove` take a user, not an object. So the tuple depends on two changes that do not exist yet:
-
-- fga-sync gets an operation that adds or removes one reference on an object. The service uses it for the `ccla` relation on `b2b_org` and for nothing else.
-- The member service leaves the `ccla` relation out of its own full sync of a `b2b_org`, so that its messages do not remove these tuples.
+The service writes tuples only on objects of its own three types. The `project` and `b2b_org` references are tuples on those objects too, so no other service changes anything for them.
 
 ### Indexed records
 
