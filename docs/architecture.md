@@ -578,7 +578,7 @@ After the switch the new service catches up on what happened during the window. 
 
 | Data | Where | Sensitive | Notes |
 |---|---|---|---|
-| CLA Groups, their projects, CLA document versions, CLA Maintainers | Postgres | No | |
+| CLA Groups, their projects, CLA document versions, CLA Maintainers | Postgres | Personal data: the LF usernames of the CLA Maintainers | |
 | Connected GitHub organizations, GitLab groups, Gerrit instances, repositories | Postgres | The GitLab group OAuth tokens | The tokens are encrypted by the service before they are stored |
 | Contributor records: LF username, proven GitHub and GitLab account ids, e-mail addresses | Postgres | Personal data | See below |
 | Signing entities: the name a company signs under, its `b2b_org` uid, its sanctions status | Postgres | No | Not a company profile. One `b2b_org` can have several |
@@ -605,7 +605,7 @@ Why the service keeps contributor records: the check on a pull request must deci
 |---|---|---|
 | CLA Groups, CCLAs, signatures and all the data in the table above | Postgres | No. It is the origin |
 | Signed PDFs | The S3 bucket | No |
-| The OpenFGA tuples of `cla_group`, `ccla` and `cla_signature`, and the `ccla` tuple on `b2b_org` | Postgres | Yes, by the reconcile job |
+| The OpenFGA tuples of `cla_group`, `ccla` and `cla_signature` | Postgres | Yes, by the reconcile job |
 | The index records of `cla_group`, `ccla` and `cla_signature` | Postgres | Yes, by the reconcile job |
 | Its RuleSet, its e-mail templates, its webhook routes | This repository | |
 
