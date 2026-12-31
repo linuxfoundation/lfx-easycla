@@ -9,8 +9,7 @@ model
 # OpenFGA CLI: `fga model test --tests tests.yaml`.
 #
 # `user`, `team`, `project` and `b2b_org` are minimal stand-ins for types that
-# already exist in the platform model. Only the three relations at the end of
-# `b2b_org` are proposed additions to it.
+# already exist in the platform model. Nothing is added to them.
 
 type user
 
@@ -27,17 +26,11 @@ type project
     define writer_guard: writer
     define auditor_guard: auditor
 
-# Stand-in, plus the proposed additions.
+# Stand-in.
 type b2b_org
   relations
     define writer: [user]
     define auditor: [user] or writer
-    # Proposed: the company's CCLAs, so that their CLA Managers can enter the
-    # Company Lens and see the company's other CCLAs.
-    define ccla: [ccla]
-    define cla_manager: manager from ccla
-    # Checked by the UI only, to open the Company Lens.
-    define nav_guard: auditor or cla_manager
 
 # A CLA Group: its documents, projects, repositories and signatures.
 type cla_group
@@ -56,8 +49,11 @@ type ccla
     define b2b_org: [b2b_org]
     # The CLA Managers of this CCLA, added by name.
     define manager: [user]
-    # People who can view or edit the company read its CCLAs.
-    define auditor: manager or first_manager_guard or cla_manager from b2b_org or auditor from b2b_org or auditor from cla_group
+    # The company side: the CLA Managers of this CCLA and the people who can
+    # view or edit the company. As a guard it is checked on one route only:
+    # downloading the signed CCLA.
+    define company_auditor: manager or first_manager_guard or auditor from b2b_org
+    define auditor: company_auditor or auditor from cla_group
     # People who can edit the company. As a guard it is checked on one route
     # only: naming the first CLA Manager of a CCLA that has none. It is also
     # part of auditor above, so the same people read the CCLA.
