@@ -101,7 +101,7 @@ flowchart LR
     svc -. "SQL; own database user" .-> pg
     svc -. "S3 API; IAM role of the service" .-> s3
     svc -. "NATS publish; access messages" .-> fga
-    svc -. "NATS publish; index messages" .-> idx
+    svc -. "NATS publish; index messages, each with a service token" .-> idx
     svc -. "NATS request; send e-mail" .-> mail
     svc -. "NATS request; usernames and linked accounts" .-> authsvc
     svc -. "NATS request; project name and parent" .-> projsvc
@@ -136,13 +136,13 @@ flowchart LR
 | S3 bucket | Owned | Signed PDFs and CLA document PDFs | S3 API | IAM role of the service's Kubernetes service account. Private bucket, no public or presigned links | Planned |
 | Cloud secret store | Outbound | Every secret of the service | AWS API, through the platform's secrets operator, which copies the secrets into the service's Kubernetes secret | IAM role of the service's Kubernetes service account. No stored credential for the store | Planned |
 | fga-sync and OpenFGA | Outbound | Publish the relations of the service's three object types, and one reference on `b2b_org` | NATS `lfx.fga-sync.update_access`, `lfx.fga-sync.delete_access`. The reference on `b2b_org` needs an operation that does not exist yet | NATS in the cluster, no per-client credential (see below the table), as the platform does today | Planned |
-| Indexer and query service | Outbound | Publish `cla_group`, `ccla` and `cla_signature` records for lists and search | NATS `lfx.index.cla_group`, `lfx.index.ccla`, `lfx.index.cla_signature` | NATS in the cluster, no per-client credential (see below the table) | Planned |
+| Indexer and query service | Outbound | Publish `cla_group`, `ccla` and `cla_signature` records for lists and search | NATS `lfx.index.cla_group`, `lfx.index.ccla`, `lfx.index.cla_signature` | NATS in the cluster. Every index message carries a service token in its `authorization` header: the indexer refuses a message without one | Planned |
 | E-mail service | Outbound | All e-mail | NATS request `lfx.email-service.send_email` | NATS in the cluster, no per-client credential (see below the table). Templates are in this repository | Planned |
-| Auth service | Outbound | Resolve an e-mail address to an LF username; read the GitHub and GitLab accounts linked to an LF account | NATS request `lfx.auth-service.email_to_username`, `lfx.auth-service.user_identity.list` | NATS in the cluster, no per-client credential (see below the table). Narrow lookups for one user | Planned. The lookup exists; it returns a login name today, not the account id |
+| Auth service | Outbound | Resolve an e-mail address to an LF username; read the GitHub and GitLab accounts linked to an LF account | NATS request `lfx.auth-service.email_to_username`, `lfx.auth-service.user_account.read` | NATS in the cluster, no per-client credential (see below the table). Narrow lookups for one user | Planned. The lookup exists; it returns a login name today, not the account id |
 | Project service | Outbound | Name and parent of one project, to validate the projects of a CLA Group | NATS request `lfx.projects-api.get_name`, `lfx.projects-api.get_parent_uid` | NATS in the cluster, no per-client credential (see below the table). Narrow lookups for one project | Planned |
 | Member service | Outbound | Name of one `b2b_org`, to confirm the company a CCLA is signed for | NATS request, one `b2b_org` by uid | NATS in the cluster, no per-client credential (see below the table). The lookup does not exist yet | Planned |
 | Member service | Outbound | Find or create the `b2b_org` of a company that is not on the platform yet, when a signed-in user starts a CCLA for it | HTTPS through the gateway, `POST /b2b_orgs/find-or-create` | Machine access token of the service (client credentials, private-key JWT). Its principal is a `member` of the team that guards the route | Planned. The route exists, and today's EasyCLA calls it |
-| Sanctions Screening Service | Outbound | Sanctions status of a company. As today, a flagged company cannot sign, its CCLAs are read-only and its acknowledgements do not count in a check | HTTP in the cluster | Access token from Auth0 for the screening service's audience, with the service's own machine client | Planned |
+| Sanctions Screening Service | Outbound | Sanctions status of a company. As today, a flagged company cannot sign, its CCLAs are read-only and its acknowledgements do not count in a check. The service asks when a CCLA is requested or signed and when a person acknowledges under one, and keeps the answer on the signing entity | HTTP in the cluster | Access token from Auth0 for the screening service's audience, with the service's own machine client | Planned |
 | Auth0 | Outbound | Tokens for the Sanctions Screening Service and for the gateway | OAuth2 token endpoint | Client credentials with private-key JWT | Planned |
 | GitHub | Outbound | Commit statuses and comments on pull requests, commit authors, an author's public organizations, the account that holds a username, merge queue | REST | Installation access token of the EasyCLA GitHub App, limited to the App's permissions and to the repositories of that installation. Missed deliveries are read and sent again with the App's own short-lived JWT | Planned |
 | GitHub | Outbound | Learn which GitHub account is signing | REST | One-time login code, exchanged with the client secret. The user token is used once and discarded | Planned |
@@ -166,7 +166,7 @@ A new CCLA is always signed for a `b2b_org`. An imported company that the platfo
 
 ### Routes and their guards
 
-Each of the three object types has its own root path, named after the type. Routes that check no relation on one of the three types are under `/cla`.
+Each of the three object types has its own root path, named after the type. A route guarded by a relation on a project is under that project's path, with a name that starts with `cla_`. The EasyCLA service serves those routes itself: its route at the gateway matches exactly these paths, and every other path under `/projects/` stays with the project service. Routes that check no relation on an object are under `/cla`.
 
 | Routes | Guard at the gateway |
 |---|---|
@@ -174,8 +174,8 @@ Each of the three object types has its own root path, named after the type. Rout
 | `POST /cla_groups` | `writer_guard` on the `project` named in the request, and `member` on `team:lf-staff` |
 | `GET /cla_groups/{uid}/exports/{name}`: signature lists and activity as CSV, signed PDFs in bulk | `auditor` on `cla_group:{uid}`, and `member` on `team:lf-staff` |
 | Other routes under `/cla_groups/{uid}` | `writer`, `maintainer` or `auditor` on `cla_group:{uid}` |
-| `GET /cla/projects/{project_uid}/activity`: the activity of every CLA Group of a foundation, in one paged list | `auditor_guard` on the foundation's `project` |
-| Routes under `/cla/projects/{project_uid}/github_organizations` and `/gitlab_groups`: connect, change or remove one | `writer_guard` on the foundation's `project` |
+| `GET /projects/{project_uid}/cla_activity`: the activity of every CLA Group of a foundation, in one paged list | `auditor_guard` on the foundation's `project` |
+| Routes under `/projects/{project_uid}/cla_github_organizations` and `/projects/{project_uid}/cla_gitlab_groups`: connect, change or remove one | `writer_guard` on the foundation's `project` |
 | Other routes under `/cclas/{uid}` | `manager`, `auditor` or `first_manager_guard` on `ccla:{uid}` |
 | Routes under `/cla_signatures/{uid}` | `writer`, `auditor` or `signer` on `cla_signature:{uid}` |
 | `GET /cla/authorizations/{cla_group_uid}/{username}` | `member` on `team:cla_authorization_readers` |
@@ -200,7 +200,7 @@ The service reads the principal from the gateway JWT in three cases only:
 
 An impersonated session is read-only. When LF staff view Self Serve as another user, the access token is issued for that user and carries the `act` claim with the staff member (token exchange, RFC 8693). Reads run as that user, so support sees what the user sees. No write is accepted with such a token: the activity log would record the wrong person. The gateway refuses a token with `act` on every write route of the service, so the rule does not depend on each route of the UI. This is planned and needs a platform change, because the gateway JWT carries only the principal today. Self Serve refuses every CLA write during impersonation too, as it does for the other products. Creating a person's contributor record and attaching imported records to it is a write too, `PUT /cla/me`, so it never runs in an impersonated session: support sees only what is already attached.
 
-The service serves no collection of its three types. The CLA Groups, CCLAs and signatures a caller may see come from the query service, My CLAs included. What the service serves itself are the lists inside one object (its CLA Managers, its approval list, its repositories), the exports, and activity. Activity is not in the search index, because the index keeps one current record per object and no history.
+The service serves no collection of its three types. The CLA Groups, CCLAs and signatures a caller may see come from the query service, My CLAs included. What the service serves itself are the lists inside one object (its CLA Managers, its approval list, its repositories), the exports, and activity. The platform can keep a history of an indexed record, but an activity entry is more than a change of one record: it also covers approval lists, CLA Managers, CLA Maintainers, repositories and requests, and it names its CLA Group and its company, so that one list can show a CLA Group, a CCLA or a whole foundation.
 
 - **Ids.** A CLA Group, a CCLA and a signature keep the ids they have today, and a signing entity keeps today's company id. A project is named by its v2 project uid and a company by its `b2b_org` uid. No route takes a Salesforce project id.
 - **Refusals.** A refusal that a client must tell apart, such as a sanctioned company or a nominated CLA Manager without an LF account, has a stable code in the error body. The codes are part of the API design and are fixed before Self Serve builds against them.
@@ -262,7 +262,7 @@ sequenceDiagram
     CLA->>SS: The linked account
 ```
 
-- **Which client.** The login client of EasyCLA for the environment. Its client id is public and is used by Self Serve to start the login. Its client secret is held only by the EasyCLA service.
+- **Which client.** One GitHub OAuth App of EasyCLA for the environment. It is the OAuth App that today's contributor login uses, so an approval that a contributor gave before still holds. It is not the EasyCLA GitHub App that organizations install: that App works on pull requests and never logs a person in. The client id is public and is used by Self Serve to start the login. The client secret is held only by the EasyCLA service.
 - **Scopes.** `user:email` only: the account's identity and its e-mail addresses. No access to repositories or organizations.
 - **The GitHub token.** It is used for two reads, then revoked. It is never stored, logged or returned.
 - **Binding to the browser.** `state` and the PKCE verifier live in the user's Self Serve session. A code from another browser fails the state check, and GitHub refuses it without the matching verifier.
@@ -286,17 +286,20 @@ The service adds no user-facing component. It never forwards the gateway JWT to 
 
 | Credential | Used for | Lifetime | Delivery and rotation |
 |---|---|---|---|
-| Database user | Postgres | Long-lived | Cloud secret store, rotated by LFX secrets management |
+| Database user | Postgres | The password changes every 30 days | Cloud secret store. The platform changes the password by itself, as for every database of the platform |
 | IAM role of the service account | S3 bucket | Short-lived tokens from the cluster | No stored secret |
-| Machine client (private-key JWT) | Tokens for the Sanctions Screening Service and for the member service's find-or-create route | Access token about one hour | Key in the cloud secret store; two keys can be valid, so rotation has no downtime |
-| GitHub App private key | Installation access tokens (one hour each), and the App's own JWT for the missed-delivery job | Long-lived key | Cloud secret store. GitHub allows two keys at a time |
-| GitHub login client secret | Code exchange at login | Long-lived | Cloud secret store. GitHub allows two secrets at a time |
-| GitLab application secret | Code exchange at login and when a group is connected | Long-lived | Cloud secret store |
+| Machine client (private-key JWT) | Tokens for the Sanctions Screening Service and for the member service's find-or-create route | Access token about one hour | Key in the cloud secret store. LFX secrets management makes a new key pair every quarter, by itself. Two keys are valid at a time, so the change has no downtime |
+| Service token for index messages | The `authorization` header of every index message | Long-lived today | Cloud secret store, as the Mentorship service has it. The platform plans short-lived service tokens issued by Heimdall, and the service moves to them when they exist |
+| GitHub App private key | Installation access tokens (one hour each), and the App's own JWT for the missed-delivery job | Long-lived key | Cloud secret store. Changed by hand every quarter. GitHub allows several keys at a time, so the change has no downtime |
+| GitHub login client secret | Code exchange at login | Long-lived | Cloud secret store. Changed by hand every quarter. The new secret is created before the old one is deleted |
+| GitLab application secret | Code exchange at login and when a group is connected | Long-lived | Cloud secret store. Changed by hand every quarter. GitLab replaces the secret at once: until the service has the new one, a login or a token refresh fails and is tried again |
 | GitLab group OAuth tokens | Calls for one connected group | Access token two hours, refreshed by a job | In Postgres, encrypted by the service with a key from the cloud secret store |
-| DocuSign RSA key | JWT grant, access token one hour | Long-lived key | Cloud secret store |
-| DocRaptor API key | PDF of a CLA text | Long-lived | Cloud secret store |
+| DocuSign RSA key | JWT grant, access token one hour | Long-lived key | Cloud secret store. Changed by hand every quarter. DocuSign allows several keys at a time, so the change has no downtime |
+| DocRaptor API key | PDF of a CLA text | Long-lived | Cloud secret store. Changed by hand every quarter. A PDF request that fails during the change is tried again |
 | Read-only role in the EasyCLA account | Import | Short-lived tokens | No stored secret. Removed after the switch |
 | None for NATS | Publishing and lookups inside the cluster | | The platform's NATS has no per-client credentials today |
+
+Every secret reaches the service the same way: LFX secrets management writes it to the cloud secret store, the cluster reads it from there within ten minutes, and the pods start again when it has changed. In the cluster only the service's own role can read these secrets. Two credentials change by themselves: the database password every 30 days and the key of the machine client every quarter. The keys of GitHub, GitLab, DocuSign and DocRaptor are changed by hand on the day of that quarterly run, because LFX secrets management has no rotation for these providers. The webhook secrets are changed on the same day, as described under Public routes.
 
 Every call to a provider or a platform service is made with the service's own authority, never with an LF user's token. Two provider tokens come from a person. The token of a GitHub or GitLab login while signing is used for the two reads of that flow and then revoked. The token of a connected GitLab group is the one that the person who connected the group granted, and it is used only for that group. A user's identity is passed to another service only as data, for example the recipient of an e-mail.
 
@@ -399,7 +402,7 @@ fga-sync cannot write this tuple today: `update_access` replaces the full state 
 | `ccla` | `auditor` on `ccla:{uid}` | The same relation guards `GET /cclas/{uid}` |
 | `cla_signature` | `auditor` on `cla_signature:{uid}` | Holds a name and an e-mail address. My CLAs is the same records, narrowed to the caller's direct `signer` grant |
 
-The record of an acknowledgement says whether it still counts: its CCLA is approved and an approval list still names the person. When a CCLA or its approval list changes, the acknowledgements under it are indexed again, so My CLAs shows the new state.
+The record of an acknowledgement says whether it still counts: its CCLA is approved, its company is not flagged for sanctions, and an approval list still names the person. When a CCLA, its approval list or the sanctions status of its company changes, the acknowledgements under it are indexed again, so My CLAs shows the new state.
 
 ## Flows
 
@@ -434,7 +437,7 @@ sequenceDiagram
 - **Retries.** A row stays unsent until NATS has stored the message. The worker retries with a growing delay.
 - **Failure.** A row that keeps failing raises an alert and does not block the rows of other objects.
 - **Repair.** fga-sync and the indexer drop a message after their last retry. So a scheduled reconcile run writes an outbox row for every object that changed or was removed in the last two days. A changed object has its current state published once more, and a removed object has its delete sent once more. The run finds removed objects in the record of published objects, where they stay for that time, marked as removed. A full run covers every object, and sends a delete for every published object that has no row any more. It is started by hand, after an import or to rebuild OpenFGA or the search index from Postgres. It is sent at a limited rate, because fga-sync applies one message at a time for the whole platform.
-- **Delay.** A new or removed permission takes effect when fga-sync has applied the message, shortly after the change. The answer to the caller does not wait for it.
+- **Delay.** A new or removed permission takes effect when fga-sync has applied the message, shortly after the change. The answer to the caller does not wait for it. A check can also give the earlier answer for up to about ten seconds, because OpenFGA keeps the results of checks that long. So the answer to a create holds the whole new object, and Self Serve continues from that answer. When the next call on an object that was just created is refused, Self Serve tries it again a few times before it shows the refusal.
 
 ### From a webhook to the check on a pull request
 
@@ -463,7 +466,7 @@ sequenceDiagram
 - **Order and duplicates.** Events of one pull request are worked one at a time. The result is computed from the current commits and the current signatures, never from the event's content, so a late or repeated event cannot set an old result.
 - **Retries.** A failed event is retried with a growing delay. An event that keeps failing stays stored with its error and raises an alert.
 - **Missed events.** GitHub does not retry a delivery that failed. A scheduled job asks GitHub for failed deliveries of the App and has them delivered again. It calls GitHub as the App itself, with a short-lived JWT signed by the App's private key: GitHub accepts no installation token for these two calls.
-- **Signatures and checks.** When a signature, an approval list or a CCLA changes, the worker runs the open pull requests of the affected contributors again.
+- **Signatures and checks.** When a signature, an approval list, a CCLA or the sanctions status of a company changes, the worker runs the open pull requests of the affected contributors again.
 - **What the check reads.** The check only reads: it never creates a signature or an acknowledgement. Besides signatures and approval lists it uses, as today:
   - the skip rules of the GitHub organization, which let bots pass;
   - the co-authors of a commit, where the organization has that switched on;
@@ -558,6 +561,7 @@ sequenceDiagram
 | GitHub App webhooks | Sent to today's system. A second GitHub App, installed only on a test organization, sends to the new service | The webhook address of the App is changed | Sent to the new service |
 | GitLab webhooks | Sent to today's system | A job changes the address of each existing hook | Sent to the new service |
 | GitLab group tokens | Held and refreshed by today's system | The import does not carry them. Today's refresh job is stopped, then the tokens of the 5 connected groups are handed over once and stored with the service's key. A group whose token cannot be handed over is connected again by its owner | Held and refreshed only by the new service |
+| GitHub and GitLab login | Through today's system, with EasyCLA's OAuth App at GitHub and its application at GitLab | The same two are kept. Self Serve's callback address is added to each, and each gets a new secret that only the new service holds | Today's callback addresses and secrets are removed |
 | DocuSign callbacks | Sent to today's system | Every unfinished envelope is checked at DocuSign before the last import: a completed one is recorded, the others are voided. New envelopes carry the new address | Sent to the new service. No envelope of today's system is open any more, so nothing is forwarded |
 | Gerrit login check | Calls today's API | The Auth0 action is released with the new address | Calls the gateway |
 | Links in old pull requests and e-mails | Open today's pages | | Today's hosts redirect browsers to Self Serve |
@@ -623,7 +627,7 @@ Why the service keeps contributor records: the check on a pull request must deci
 | Capability | Used | How |
 |---|---|---|
 | Gateway authorization (Heimdall and OpenFGA) | Yes | Every route that acts on an object |
-| Query service | Yes | Every collection of the three types, My CLAs included. Not for activity and for the lists inside one object: they are not indexed types, and the index keeps no history |
+| Query service | Yes | Every collection of the three types, My CLAs included. Not for the lists inside one object, which are not indexed types, and not for activity, which stays in the service (see Routes and their guards) |
 | E-mail service | Yes | All e-mail. No direct sending |
 | Object storage standard | Yes | One private bucket, no presigned links, no CDN. Files are served through the service, after the gateway's check. There is no upload route: the files come from DocuSign and DocRaptor |
 | Auth service lookups | Yes | Usernames and linked accounts. No local copy of profiles |
