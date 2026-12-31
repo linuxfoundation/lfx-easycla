@@ -73,6 +73,7 @@ The check is on `cla_group:{uid}`.
 | `DELETE /cla_groups/{uid}/gerrit_instances/{gerrit_uid}` | `DELETE .../gerrits/{gerritID}` | `maintainer` | |
 | `GET /cla_groups/{uid}/activity` | `GET /v4/events/project/{projectSFID}` | `auditor` | Every entry names its CLA Group, and the company when the change belongs to a CCLA or an acknowledgement |
 | `GET /cla_groups/{uid}/exports/{name}` | The four `/v4/signatures/project/{claGroupID}/...` CSV and PDF routes, `GET /v4/events/project/{projectSFID}/csv` | `auditor`, and LF staff | Signature lists and activity as CSV, signed PDFs in bulk. See open point 3 |
+| `GET /cla_groups/{uid}/signed_documents/{record_uid}` | `GET /v4/signatures/{signatureID}/signed-document` | `auditor`, and LF staff | One signed ICLA or CCLA of the group, as a PDF. 404 when the document does not belong to the group in the path. See open point 8 |
 | `GET /cla/templates`, `POST /cla/templates/preview` | `GET /v4/template`, `POST /v4/template/preview` | signed in | The catalogue of standard templates. It belongs to no CLA Group |
 
 ## Foundation routes
@@ -93,7 +94,7 @@ The check is on `ccla:{uid}`.
 |---|---|---|---|
 | `GET /cclas/{uid}` | `GET /v4/signatures/project/{projectSFID}/company/{companyID}` | `auditor` | |
 | `PUT /cclas/{uid}` | `PUT .../ecla-auto-create` | `manager` | The settings of the CCLA |
-| `GET /cclas/{uid}/document` | `GET /v4/signatures/{signatureID}/signed-document` | `auditor` | Serve the signed PDF itself, never a storage link |
+| `GET /cclas/{uid}/document` | `GET /v4/signatures/{signatureID}/signed-document` | `company_auditor` | Serve the signed PDF itself, never a storage link. For the company side |
 | `GET /cclas/{uid}/managers` | The two `.../cla-managers` routes | `auditor` | |
 | `PUT`, `DELETE /cclas/{uid}/managers/{username}` | `POST .../cla-manager`, `DELETE .../cla-manager/{userLFID}` | `manager` | Keep at least one manager. By exact LF username. Say in the answer of the `PUT` whether the account was found, and limit attempts per caller. No lookup route before it |
 | `POST /cclas/{uid}/first_manager/{username}` | `POST .../cla-manager/initial` | `first_manager_guard` | For people who can edit the company, as today. Only for a CCLA that has no CLA Manager, otherwise 409. Also 409 for an imported CCLA whose old list held names, none of them an LF account: the import marks it, and a new CLA Manager is a support request |
@@ -110,7 +111,7 @@ The check is on `cla_signature:{uid}`. A signature is an ICLA or an employee's a
 | Route | Replaces | Check | The service must also |
 |---|---|---|---|
 | `GET /cla_signatures/{uid}` | A row of `GET /v4/my-clas` or of a signature list | `auditor` | |
-| `GET /cla_signatures/{uid}/document` | `GET /v4/my-clas/{signatureID}/pdf`, `GET /v4/signatures/{signatureID}/signed-document`, `GET /v3/signatures/{claGroupID}/{userID}/icla/pdf` | `auditor` | Serve the signed PDF itself. Links in old e-mails forward to My CLAs |
+| `GET /cla_signatures/{uid}/document` | `GET /v4/my-clas/{signatureID}/pdf`, `GET /v4/signatures/{signatureID}/signed-document`, `GET /v3/signatures/{claGroupID}/{userID}/icla/pdf` | `signer` | Serve the signer's own signed ICLA. Links in old e-mails forward to My CLAs |
 | `POST /cla_signatures/{uid}/invalidate` | `PUT /v4/cla-group/{claGroupID}/user/{userID}/icla`, `PUT /v4/cla-group/{claGroupID}/ecla/{signatureID}/invalidate` | `writer` | Require a reason. E-mail the signer |
 | `GET /cla_signatures/{uid}/managers` | `GET /v4/my-clas/{signatureID}/cla-managers` | `auditor` | For an acknowledgement: the CLA Managers of its CCLA |
 | `POST /cla_signatures/{uid}/manager_messages` | `POST /v4/my-clas/{signatureID}/cla-manager-requests` | `signer` | E-mail them the signer's message |
@@ -157,9 +158,9 @@ The service publishes these records to the search index. It offers no list route
 | 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The three webhooks are public, not guarded by a team. Keep them there; the architects decide. The foundation routes are guarded by a `project`, so after the architecture review of 2026-12-30 they are under the project's path and not under `/cla`. The member service served routes under `/projects/{project_uid}/` in the same way from March to May 2026 (linuxfoundation/lfx-v2-member-service#16). No service does today, so the gateway match is tested on DEV before anything is built on it |
 | 2 | Today's Console shows a company's CLA Managers by name to a contributor who picks that company | Do not show them. `POST /cclas/{uid}/approval_requests` e-mails them. Product owner |
 | 3 | Exports | LF staff only until the product owner decides for CLA Maintainers |
-| 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object. The activity of a whole foundation is one more route, on the foundation's `project`. The search index keeps no history, so activity cannot come from the query service today |
+| 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object. The activity of a whole foundation is one more route, on the foundation's `project`. An activity entry is more than the history of one indexed record, so activity stays in the service |
 | 5 | The caller's own routes | The platform allows them only for the caller's own profile and activity. A signing request is the caller's own activity, and it is not a CLA Group, a CCLA or a signature. The architects decide |
 | 6 | Signing entities | One Account can sign under several names, each with its own CCLA for the same CLA Group. See open question 9 in [02](./02-authorization-model.md) |
 | 7 | A connected GitHub organization or GitLab group serves every CLA Group of its foundation | Guard connecting, changing and removing it by `writer_guard` on the foundation's `project`, so a CLA Maintainer of one group cannot do it. See open question 11 in [02](./02-authorization-model.md). The architects decide |
-| 8 | In the Project Lens only LF staff download a single signed PDF today. The signer and the company read their own without that limit | Not decided. If the limit stays, that download needs a relation of its own, because one route has one rule. Product owner |
+| 8 | In the Project Lens only LF staff download a single signed PDF today. The signer and the company read their own without that limit | Decided on 2026-12-31: the limit stays. The signer downloads their own ICLA with `signer`, the company side its CCLA with `company_auditor`, and LF staff use `GET /cla_groups/{uid}/signed_documents/{record_uid}` |
 | 9 | Adding a CLA Manager or a CLA Maintainer answers whether the LF account exists | Keep it, with limits: exact username only, only for a caller who already holds the relation, limited per caller. The other way is a pending entry with the same answer in both cases. The architects decide |

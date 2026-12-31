@@ -19,17 +19,14 @@ tuples:
 
   - {user: "cla_group:foundation_group", relation: cla_group, object: "ccla:acme_foundation"}
   - {user: "b2b_org:acme", relation: b2b_org, object: "ccla:acme_foundation"}
-  - {user: "ccla:acme_foundation", relation: ccla, object: "b2b_org:acme"}
   - {user: "user:cara_cla_manager", relation: manager, object: "ccla:acme_foundation"}
 
   - {user: "cla_group:sub_group", relation: cla_group, object: "ccla:acme_sub"}
   - {user: "b2b_org:acme", relation: b2b_org, object: "ccla:acme_sub"}
-  - {user: "ccla:acme_sub", relation: ccla, object: "b2b_org:acme"}
   - {user: "user:dan_cla_manager", relation: manager, object: "ccla:acme_sub"}
 
   - {user: "cla_group:foundation_group", relation: cla_group, object: "ccla:other_foundation"}
   - {user: "b2b_org:other", relation: b2b_org, object: "ccla:other_foundation"}
-  - {user: "ccla:other_foundation", relation: ccla, object: "b2b_org:other"}
   - {user: "user:olga_other_manager", relation: manager, object: "ccla:other_foundation"}
   - {user: "user:orla_org_viewer", relation: auditor, object: "b2b_org:acme"}
   - {user: "user:erin_org_editor", relation: writer, object: "b2b_org:acme"}
@@ -75,14 +72,14 @@ tests:
         object: "ccla:acme_sub"
         assertions: {manager: false, auditor: false}
 
-  - name: a CLA Manager changes their own CCLA and only views the company's other CCLAs
+  - name: a CLA Manager reads and changes their own CCLA and no other CCLA of the company
     check:
       - user: "user:cara_cla_manager"
         object: "ccla:acme_foundation"
         assertions: {manager: true, auditor: true}
       - user: "user:cara_cla_manager"
         object: "ccla:acme_sub"
-        assertions: {manager: false, auditor: true}
+        assertions: {manager: false, auditor: false}
       - user: "user:cara_cla_manager"
         object: "ccla:other_foundation"
         assertions: {manager: false, auditor: false}
@@ -126,20 +123,26 @@ tests:
         object: "ccla:acme_foundation"
         assertions: {first_manager_guard: false}
 
-  - name: only people of the company can open its Company Lens
+  - name: the signed CCLA is downloaded by the company side only
     check:
       - user: "user:cara_cla_manager"
-        object: "b2b_org:acme"
-        assertions: {nav_guard: true, cla_manager: true}
+        object: "ccla:acme_foundation"
+        assertions: {company_auditor: true}
       - user: "user:orla_org_viewer"
-        object: "b2b_org:acme"
-        assertions: {nav_guard: true, cla_manager: false}
+        object: "ccla:acme_foundation"
+        assertions: {company_auditor: true}
+      - user: "user:erin_org_editor"
+        object: "ccla:acme_foundation"
+        assertions: {company_auditor: true}
+      - user: "user:dan_cla_manager"
+        object: "ccla:acme_foundation"
+        assertions: {company_auditor: false, auditor: false}
       - user: "user:pat_project_writer"
-        object: "b2b_org:acme"
-        assertions: {nav_guard: false}
-      - user: "user:olga_other_manager"
-        object: "b2b_org:acme"
-        assertions: {nav_guard: false}
+        object: "ccla:acme_foundation"
+        assertions: {company_auditor: false, auditor: true}
+      - user: "user:mia_maintainer"
+        object: "ccla:acme_foundation"
+        assertions: {company_auditor: false, auditor: true}
 
   - name: an individual CLA belongs to its signer and to the CLA Group's side
     check:
@@ -169,7 +172,7 @@ tests:
         assertions: {writer: true, auditor: true}
       - user: "user:dan_cla_manager"
         object: "cla_signature:eve_acknowledgement"
-        assertions: {writer: false, auditor: true}
+        assertions: {writer: false, auditor: false}
       - user: "user:mia_maintainer"
         object: "cla_signature:eve_acknowledgement"
         assertions: {writer: false, auditor: true}
