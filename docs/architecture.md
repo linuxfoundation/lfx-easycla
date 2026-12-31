@@ -29,7 +29,7 @@ Terms used below:
 | CCLA | The agreement a company signs. Its employees are covered once the company approves them |
 | Signing entity | The name a company signs a CCLA under. One company can have several |
 | CLA Manager | A person who manages one CCLA for the company |
-| Approval list | Who a CCLA covers: e-mail addresses, e-mail domains, GitHub or GitLab usernames, GitHub organizations |
+| Approval list | Who a CCLA covers: e-mail addresses, e-mail domains, GitHub or GitLab usernames, GitHub organizations, GitLab groups |
 | Acknowledgement | An approved employee's own confirmation that they contribute under the company's CCLA |
 | CLA Maintainer | A person who manages the repositories and signatures of one CLA Group |
 | Outbox | Rows written in the same transaction as a change, from which a worker publishes to NATS |
@@ -146,7 +146,7 @@ flowchart LR
 | Auth0 | Outbound | Tokens for the Sanctions Screening Service and for the gateway | OAuth2 token endpoint | Client credentials with private-key JWT | Planned |
 | GitHub | Outbound | Commit statuses and comments on pull requests, commit authors, an author's public organizations, the account that holds a username, merge queue | REST | Installation access token of the EasyCLA GitHub App, limited to the App's permissions and to the repositories of that installation. Missed deliveries are read and sent again with the App's own short-lived JWT | Planned |
 | GitHub | Outbound | Learn which GitHub account is signing | REST | One-time login code, exchanged with the client secret. The user token is used once and discarded | Planned |
-| GitLab | Outbound | Commit statuses and comments on merge requests, webhooks of connected projects, the account that holds a username | REST | OAuth token of the connected GitLab group, stored encrypted | Planned |
+| GitLab | Outbound | Commit statuses and comments on merge requests, webhooks of connected projects, the account that holds a username, an author's direct membership of a connected group | REST | OAuth token of the connected GitLab group, stored encrypted | Planned |
 | GitLab | Outbound | Learn which GitLab account is signing; connect a group | REST | One-time login code, exchanged with the application secret | Planned |
 | DocuSign | Outbound | Create envelopes, read their status, void them, download signed PDFs | REST | JWT grant: integration key and RSA private key of the EasyCLA DocuSign account | Planned |
 | DocRaptor | Outbound | Turn the text of a CLA into a PDF, when the documents of a CLA Group are created or changed and for a preview | HTTPS REST | API key of the EasyCLA DocRaptor account. Only the CLA text and the project's details are sent, nothing about signers | Planned |
@@ -471,6 +471,7 @@ sequenceDiagram
   - the skip rules of the GitHub organization, which let bots pass;
   - the co-authors of a commit, where the organization has that switched on;
   - the author's public GitHub organizations, for an approval list entry that names an organization. GitHub is asked for them, and when that call fails the entry does not match;
+  - the author's direct membership of a GitLab group, for an approval list entry that names a group. GitLab is asked with the token of that group, so the group must be a connected one. When it is not connected or the call fails, the entry does not match;
   - the sanctions flag of the company: an acknowledgement under a flagged company does not count.
 - **Document versions.** A signature counts whatever version of the CLA document it was signed under, as today. 30% of the signed ICLAs are under an older major version than their CLA Group's current document. The version matters only when a person signs again.
 - GitLab follows the same steps with the group's token.
