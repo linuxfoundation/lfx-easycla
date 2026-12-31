@@ -31,7 +31,7 @@ func testVerificationAndSetStaleKey(t *testing.T, pool *pgxpool.Pool, f *fixture
 	}
 	verify := func(source *fixture, inventory map[string]bool) *Verification {
 		t.Helper()
-		report, err := Verify(ctx, conn.Conn(), source, "dev", inventory)
+		report, err := Verify(ctx, conn.Conn(), source, "dev", &VerificationInputs{DocumentKeys: inventory})
 		if err != nil {
 			t.Fatal(err)
 		}

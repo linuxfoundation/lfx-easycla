@@ -64,8 +64,13 @@ func (f *fixture) Project(_ context.Context, legacy string) (string, error) {
 	if f.projectError != nil {
 		return "", f.projectError
 	}
-	if legacy == "sfid" {
+	switch legacy {
+	case "sfid":
 		return uid(50), nil
+	case "parent":
+		return uid(51), nil
+	case "offline":
+		return "", errors.New("parent lookup failed")
 	}
 	return "", nil
 }
@@ -391,6 +396,7 @@ func TestPostgresImport(t *testing.T) {
 	run(Options{Clean: true}, "member-service unavailable")
 	f.orgError = nil
 	check(`SELECT count(*)=1 AND bool_and(b2b_org_uid=$1) FROM signing_entities`, companyAccount)
+	t.Run("verify imported values", func(t *testing.T) { testImportedValues(t, pool) })
 	f.orgCalls = 0
 	first := run(Options{Clean: true}, "")
 	if f.orgCalls != 1 {

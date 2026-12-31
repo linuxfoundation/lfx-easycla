@@ -19,6 +19,42 @@ import (
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 )
 
+const foundationConflict = "conflicting CLA Group foundations"
+
+// Read the small enrollment index before importing the groups. An empty value
+// marks multiple distinct parents, so scan order never decides ownership.
+func linkedFoundations(ctx context.Context, source reader) (map[string]string, error) {
+	out := map[string]string{}
+	fields := []string{"cla_group_id", "project_sfid", "foundation_sfid"}
+	err := source.Scan(ctx, "projects-cla-groups", nil, fields, func(page dynamo.Page) error {
+		for _, it := range page.Items {
+			id, parent := uuidStr(it, "cla_group_id"), str(it, "foundation_sfid")
+			if id == "" || parent == "" || str(it, "project_sfid") == "" {
+				continue
+			}
+			if previous, ok := out[id]; ok && previous != parent {
+				out[id] = ""
+			} else {
+				out[id] = parent
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func groupFoundation(it dynamo.Item, links map[string]string) (sfid string, conflict bool) {
+	explicit := str(it, "foundation_sfid")
+	parent, linked := links[uuidStr(it, "project_id")]
+	if explicit != "" {
+		return explicit, linked && explicit != parent
+	}
+	if linked {
+		return parent, parent == ""
+	}
+	return str(it, "project_external_id"), false
+}
+
 // convertProject maps a projects row to cla_groups and its document lists to cla_group_documents.
 func convertProject(ctx context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "project_id")
@@ -31,9 +67,13 @@ func convertProject(ctx context.Context, b *batch, it dynamo.Item) error {
 		b.skip(id, "no name", "")
 		return nil
 	}
-	foundation := str(it, "foundation_sfid")
-	if foundation == "" {
-		foundation = str(it, "project_external_id")
+	var links map[string]string
+	if b.plan != nil {
+		links = b.plan.foundations
+	}
+	foundation, conflict := groupFoundation(it, links)
+	if conflict {
+		b.warn(id, foundationConflict, links[id])
 	}
 	uid, err := b.project(ctx, id, "foundation", foundation)
 	if err != nil {

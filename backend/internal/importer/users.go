@@ -14,6 +14,8 @@ import (
 	"github.com/linuxfoundation/lfx-easycla/backend/internal/dynamo"
 )
 
+const mergedUser = "merged into oldest verified user"
+
 func convertUser(_ context.Context, b *batch, it dynamo.Item) error {
 	id := uuidStr(it, "user_id")
 	if id == "" {
@@ -28,12 +30,12 @@ func convertUser(_ context.Context, b *batch, it dynamo.Item) error {
 	if choice.username != "" && b.plan.directory != nil && choice.evidence != b.plan.identityHash(it) {
 		return errors.New("verified signer evidence changed during the scan, rerun the import")
 	}
-	if choice.id != id {
-		b.skip(id, "merged into oldest verified user", choice.id)
-		return nil
-	}
 	if choice.reason != "" {
 		b.warn(id, choice.reason, "")
+	}
+	if choice.id != id {
+		b.skip(id, mergedUser, choice.id)
+		return nil
 	}
 	created, createdOK := timeAttr(it, "date_created")
 	updated, updatedOK := timeAttr(it, "date_modified")

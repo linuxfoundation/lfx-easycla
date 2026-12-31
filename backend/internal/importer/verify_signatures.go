@@ -37,7 +37,7 @@ type signatureSet struct {
 	report  Report
 }
 
-func (v *Verification) signatures(ctx context.Context, tx pgx.Tx, source reader, reports map[string]Report, documents map[string]bool) error {
+func (v *Verification) signatures(ctx context.Context, tx pgx.Tx, source reader, reports map[string]Report, documents map[string]bool, review *envelopeReview) error {
 	check := signatureCheck{
 		Verification: v, documents: documents, users: map[string]bool{}, groups: map[string]bool{},
 		entities: map[string]string{}, merges: map[string]string{},
@@ -56,6 +56,9 @@ func (v *Verification) signatures(ctx context.Context, tx pgx.Tx, source reader,
 	}
 	people, err := v.destination(ctx, tx, "signatures", reports["signatures:user"])
 	if err != nil {
+		return err
+	}
+	if err := v.checkEnvelopes(review, companies, people); err != nil {
 		return err
 	}
 	var total int64
@@ -139,13 +142,13 @@ func (s *signatureCheck) load(ctx context.Context, tx pgx.Tx) error {
  UNION ALL SELECT 'group',id::text,'','' FROM easycla.cla_groups
  UNION ALL SELECT 'entity',id::text,signing_entity_name,'' FROM easycla.signing_entities
  UNION ALL SELECT 'merge',source_id,detail,'' FROM easycla.import_quarantine
-  WHERE source_table=$1||'/users' AND reason='merged into oldest verified user'
+  WHERE source_table=$1||'/users' AND reason=$2
  UNION ALL SELECT 'ccla',cla_group_id::text,signing_entity_id::text,CASE WHEN approved THEN id::text ELSE '' END FROM easycla.cclas
  UNION ALL SELECT 'approval',ccla_id::text,criteria,value FROM easycla.approval_list_entries WHERE active
  UNION ALL SELECT 'manager',ccla_id::text,username,'' FROM easycla.ccla_managers
  UNION ALL SELECT 'invalid',source_id,detail,'' FROM easycla.import_quarantine
   WHERE source_table=$1||'/signatures:ccla' AND reason='manager has no LF account'
- UNION ALL SELECT 'covered',user_id::text,cla_group_id::text,'' FROM easycla.signatures WHERE approved`, s.Stage)
+ UNION ALL SELECT 'covered',user_id::text,cla_group_id::text,'' FROM easycla.signatures WHERE approved`, s.Stage, mergedUser)
 	if err != nil {
 		return err
 	}

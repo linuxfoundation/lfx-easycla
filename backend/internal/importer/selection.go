@@ -34,6 +34,7 @@ type selection struct {
 	stage         string
 	groups        map[string]bool
 	projects      map[string]string
+	foundations   map[string]string
 	orgs          map[string]string
 	accounts      map[string]*platform.Account
 	referenced    map[string]bool
@@ -47,6 +48,17 @@ type selection struct {
 	approvalAlias map[string]string
 	listed        map[approvalKey]bool
 	approvals     map[approvalKey]string
+}
+
+const (
+	accountMissing  = "LF account not confirmed"
+	accountMismatch = "LF account does not match email or GitHub"
+	githubOnlyMatch = "LF username confirmed only by GitHub login"
+)
+
+type accountDecision struct {
+	verdict    string
+	githubOnly bool
 }
 
 type userChoice struct {
@@ -225,6 +237,13 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 	for _, src := range srcs {
 		want[src.Name] = true
 	}
+	if want["projects"] {
+		links, err := linkedFoundations(ctx, im.reader)
+		if err != nil {
+			return fmt.Errorf("select linked foundations: %w", err)
+		}
+		s.foundations = links
+	}
 	if want["github-orgs"] {
 		orgs := map[string][]candidate{}
 		err := im.projection(ctx, "github-orgs", "organization_name enabled organization_installation_id date_modified", func(it dynamo.Item) error {
@@ -353,16 +372,20 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 	}
 
 	byName := map[string][]dynamo.Item{}
-	record := func(it dynamo.Item, u userChoice, verdict string) {
-		switch verdict {
+	record := func(it dynamo.Item, u userChoice, decision accountDecision) {
+		switch decision.verdict {
 		case "missing":
 			s.checks.Missing++
-			u.reason = "LF account not confirmed"
+			u.reason = accountMissing
 		case "mismatch":
 			s.checks.Mismatch++
-			u.reason = "LF account does not match email or GitHub"
+			u.reason = accountMismatch
 		case "matched":
 			s.checks.Matched++
+			if decision.githubOnly {
+				s.checks.GitHubOnly++
+				u.reason = githubOnlyMatch
+			}
 			u.username = str(it, "lf_username")
 			byName[u.username] = append(byName[u.username], it)
 		}
@@ -372,11 +395,11 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 		}
 	}
 	lookup := func(it dynamo.Item, u userChoice) error {
-		verdict, err := im.checkUser(ctx, it, u)
+		decision, err := im.checkUser(ctx, it, u)
 		if err != nil {
 			return err
 		}
-		record(it, u, verdict)
+		record(it, u, decision)
 		return nil
 	}
 
@@ -408,14 +431,14 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 		gitlabID, _ := num(it, "user_gitlab_id")
 		u := userChoice{id: id, loginOnly: githubID <= 0 && gitlabID <= 0 && str(it, "user_github_username") != ""}
 		if name == "" {
-			record(it, u, "")
+			record(it, u, accountDecision{})
 			return nil
 		}
 		u.evidence = s.identityHash(it)
 		if im.opts.UserCheckTTL == 0 {
 			return lookup(it, u)
 		}
-		verdict, err := im.cachedUser(ctx, u)
+		decision, err := im.cachedUser(ctx, it, u)
 		if errors.Is(err, pgx.ErrNoRows) {
 			pending = append(pending, pendingUser{it, u})
 			return nil
@@ -424,7 +447,7 @@ func (im *Importer) prepare(ctx context.Context, srcs []Source) error {
 			return err
 		}
 		s.checks.Reused++
-		record(it, u, verdict)
+		record(it, u, decision)
 		return nil
 	}); err != nil {
 		return err
@@ -507,11 +530,14 @@ func (im *Importer) preflightClean(ctx context.Context, names map[string]bool) e
 	}
 	im.log.Info("checking project mappings")
 	for _, projection := range []struct{ table, fields string }{
-		{"projects", "foundation_sfid project_external_id"},
+		{"projects", "project_id foundation_sfid project_external_id"},
 		{"projects-cla-groups", "project_sfid"},
 	} {
 		if err := im.projection(ctx, projection.table, projection.fields, func(it dynamo.Item) error {
-			id := cmp.Or(str(it, "foundation_sfid"), str(it, "project_external_id"), str(it, "project_sfid"))
+			id := str(it, "project_sfid")
+			if projection.table == "projects" {
+				id, _ = groupFoundation(it, s.foundations)
+			}
 			if id == "" {
 				return nil
 			}
@@ -538,39 +564,36 @@ func (s *selection) identityHash(it dynamo.Item) [sha256.Size]byte {
 
 // A restarted rehearsal can reuse the verdict only for the exact same
 // evidence. Manager and requester checks always use the live directory.
-func (im *Importer) cachedUser(ctx context.Context, u userChoice) (string, error) {
+func (im *Importer) cachedUser(ctx context.Context, it dynamo.Item, u userChoice) (accountDecision, error) {
+	var d accountDecision
 	if err := im.checkSession(ctx); err != nil {
-		return "", err
+		return d, err
 	}
-	var verdict string
-	err := im.conn.QueryRow(ctx, `SELECT verdict FROM import_user_checks
-            WHERE source_id=$1 AND input_hash=$2 AND checked_on>=NOW()-$3*INTERVAL '1 second'`, u.id, u.evidence[:], im.opts.UserCheckTTL.Seconds()).Scan(&verdict)
-	return verdict, err
+	// A positive decision made before migration 005 is ambiguous only for
+	// a source row that could have matched by GitHub login.
+	err := im.conn.QueryRow(ctx, `SELECT verdict,coalesce(github_only,false) FROM import_user_checks
+            WHERE source_id=$1 AND input_hash=$2 AND checked_on>=NOW()-$3*INTERVAL '1 second'
+              AND (github_only IS NOT NULL OR verdict<>'matched' OR NOT $4)`,
+		u.id, u.evidence[:], im.opts.UserCheckTTL.Seconds(), githubLogin(it) != "").Scan(&d.verdict, &d.githubOnly)
+	return d, err
 }
 
-func (im *Importer) checkUser(ctx context.Context, it dynamo.Item, u userChoice) (string, error) {
+func (im *Importer) checkUser(ctx context.Context, it dynamo.Item, u userChoice) (accountDecision, error) {
+	var d accountDecision
 	if err := im.checkSession(ctx); err != nil {
-		return "", err
+		return d, err
 	}
 	a, err := im.plan.account(ctx, str(it, "lf_username"))
 	if err != nil {
-		return "", err
+		return d, err
 	}
-	emails := append(stringList(it, "user_emails"), str(it, "lf_email"))
-	var verdict string
-	switch {
-	case a == nil:
-		verdict = "missing"
-	case matches(a, it, emails):
-		verdict = "matched"
-	default:
-		verdict = "mismatch"
-	}
+	d = decideAccount(a, it)
 	if im.opts.UserCheckTTL > 0 {
-		_, err = im.conn.Exec(ctx, `INSERT INTO import_user_checks(source_id,input_hash,verdict) VALUES($1,$2,$3)
-            ON CONFLICT(source_id) DO UPDATE SET input_hash=EXCLUDED.input_hash,verdict=EXCLUDED.verdict,checked_on=NOW()`, u.id, u.evidence[:], verdict)
+		_, err = im.conn.Exec(ctx, `INSERT INTO import_user_checks(source_id,input_hash,verdict,github_only) VALUES($1,$2,$3,$4)
+            ON CONFLICT(source_id) DO UPDATE SET input_hash=EXCLUDED.input_hash,verdict=EXCLUDED.verdict,
+            github_only=EXCLUDED.github_only,checked_on=NOW()`, u.id, u.evidence[:], d.verdict, d.githubOnly)
 	}
-	return verdict, err
+	return d, err
 }
 
 func compareUser(a, b dynamo.Item) int {
@@ -588,24 +611,35 @@ func compareUser(a, b dynamo.Item) int {
 	return strings.Compare(uuidStr(a, "user_id"), uuidStr(b, "user_id"))
 }
 
-func matches(a *platform.Account, it dynamo.Item, emails []string) bool {
+func githubLogin(it dynamo.Item) string {
+	login := str(it, "user_github_username")
+	if id, _ := num(it, "user_github_id"); id > 0 && validLogin(login) {
+		return login
+	}
+	return ""
+}
+
+func decideAccount(a *platform.Account, it dynamo.Item) accountDecision {
+	if a == nil {
+		return accountDecision{verdict: "missing"}
+	}
+	emails := append(stringList(it, "user_emails"), str(it, "lf_email"))
 	for _, e := range a.Emails {
 		if !e.Verified || !strings.Contains(e.Email, "@") {
 			continue
 		}
 		for _, v := range emails {
 			if strings.EqualFold(v, e.Email) {
-				return true
+				return accountDecision{verdict: "matched"}
 			}
 		}
 	}
-	gh := str(it, "user_github_username")
-	if id, _ := num(it, "user_github_id"); id > 0 && validLogin(gh) {
+	if gh := githubLogin(it); gh != "" {
 		for _, l := range a.Logins {
 			if l.Provider == "github" && strings.EqualFold(l.Handle, gh) {
-				return true
+				return accountDecision{verdict: "matched", githubOnly: true}
 			}
 		}
 	}
-	return false
+	return accountDecision{verdict: "mismatch"}
 }

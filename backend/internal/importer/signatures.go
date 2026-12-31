@@ -128,6 +128,7 @@ func hasStoredACL(it dynamo.Item) bool {
 var criteriaLists = []struct{ attr, criteria string }{
 	{"email_whitelist", "email"}, {"domain_whitelist", "email_domain"}, {"github_whitelist", "github_username"},
 	{"github_org_whitelist", "github_org"}, {"gitlab_username_approval_list", "gitlab_username"},
+	{"gitlab_org_approval_list", "gitlab_org"},
 }
 
 const completedUnsigned = "unsigned row with a completed DocuSign answer"

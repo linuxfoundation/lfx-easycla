@@ -31,7 +31,9 @@ make migrate
 make import ARGS="--prepare-users --user-check-ttl=24h"
 ```
 
-Preparation writes only import bookkeeping. Check the completed `users:checks` report. The optional cache holds the source user ID, a fingerprint of the matching inputs, a decision and its time. No account profiles are stored. Repeat the command to resume. Entries are reusable only with identical evidence and a matching stage, within the requested age (1 second to 24 hours). The importer checks the age and fingerprint during signer selection, before it queues live lookups for changed, new or expired evidence. Reusing a decision never refreshes its timestamp. Managers and requesters are checked in the current run. A lookup error stops the run.
+Preparation writes only import bookkeeping. Check the completed `users:checks` report. The optional cache holds the source user ID, a fingerprint of the matching inputs, the verdict, whether a match relied only on a GitHub login, and the time of the check. No account profiles are stored. Repeat the command to resume. Entries are reusable only with identical evidence and a matching stage, within the requested age (1 second to 24 hours). The importer checks the age and fingerprint during signer selection, before it queues live lookups for changed, new or expired evidence. Reusing a decision never refreshes its timestamp. Managers and requesters are checked in the current run. A lookup error stops the run.
+
+The `github_only` count in `user_checks` is part of `matched`. A verified email takes precedence. [Migration 005](db/migrations/005_user_check_evidence.up.sql) leaves the method unknown for old checks. The importer refreshes an older positive decision if the row could have matched by GitHub login. The users pass records a warning for each such match, including merged rows. Review these source IDs in `import_quarantine` before cutover. A GitHub login can change owners.
 
 After stopping all legacy writers and confirming the target can be emptied, run the clean load and a replay. Omit the TTL to check every signer afresh. Watch the clock if reusing the checks, since the oldest may expire before the replay.
 
@@ -48,9 +50,31 @@ Keep writers stopped and save the comparison with the import logs. The command n
 make verify ARGS="--require-unchanged" > verification.json
 ```
 
-The report covers source keys and exclusions, all target counts, imported signature fields, approved signer and CLA Group pairs, sanctions flags, managers, company links and active approval lists. It contains aggregate counts. Look up individual exceptions in the restricted database. Omit `--require-unchanged` for the first load. The flag requires an incremental replay with zero service-row changes.
+The report covers keys, exclusions, target counts, signature fields, approved signer and CLA Group pairs, sanctions flags, managers, company links and all six active approval lists. It also checks LF usernames against the stored decisions, profiles, provider IDs and logins, email addresses and LF flags, CLA switches, project assignments, repository groups and enforcement flags. It uses the recorded account checks without calling the directory. Only counts appear in the comparison results. Look up individual exceptions in the restricted database. Omit `--require-unchanged` for the first load. The flag requires an incremental replay with zero service-row changes.
+
+The `projects` pass also reads `projects-cla-groups`. A group without a foundation takes the single distinct foundation from its links. Only groups without either source fall back to `project_external_id`. Review `conflicting CLA Group foundations` before the switch. An explicit group value wins. If the links disagree and the group has no value, the importer leaves it unset.
 
 To check PDF presence, add `--document-keys=/path/to/transferred-keys.txt` to `ARGS`. Include the signed PDFs and CLA Group documents from the destination inventory, one object key per line. Include extensionless keys. Older storage documents use the file ID when the URL is absent. Cross-stage URLs are never followed. Review missing keys against the legacy inventory before the switch. Without it, `document_inventory_checked` is false and only the stored key is checked. Acknowledgements have no PDF. Confirm transfer and resolve differences before cutover.
+
+For a separate count of unresolved DocuSign cases, pass `--envelope-review=/private/review.json` to `verify`. Refresh the file from the provider before the switch. Keep it outside the repository. The command checks the supplied records against the imported signatures in the same read-only transaction. It never contacts DocuSign or changes an approval.
+
+```json
+{
+  "stage": "dev",
+  "checked_at": "2026-01-01T12:00:00Z",
+  "records": [
+    {
+      "signature_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "ccla",
+      "envelope_id": "00000000-0000-4000-8000-000000000002",
+      "status": "voided",
+      "approved": true
+    }
+  ]
+}
+```
+
+Include one row per signature. Use `icla` or `ccla` and the observed `voided`, `sent`, `delivered` or `declined` status. Multiple signatures can reference the same envelope. Invalid inputs, duplicate signatures, conflicting statuses, missing agreements and changed IDs or approvals fail verification. The `envelope_review` section reports the observation time, expected and matched counts, and approved and total rows by kind and status. Without this file the section is omitted. A successful comparison still leaves the decision about these agreements to the owner.
 
 Check the final JSON log entry and the latest complete report. Each pass counts accepted source rows, exclusions and warnings separately from actual inserted, updated and deleted rows in each destination. A source may write multiple children. The two signature passes account for the opposite kind as `other_pass`. Replaying unchanged data should give zero service-table mutations. Run history and diagnostics still advance.
 
@@ -88,7 +112,7 @@ Warnings describe optional data that could not be carried over. Exclusions have 
 The [inventory](../docs/rewrite/03-data-inventory.md) and [mapping](../docs/rewrite/04-data-design.md) describe the source quirks and decisions.
 
 - The importer reads narrow projections first. It keeps referenced users and checks stored LF usernames with `lfx.auth-service.user_account.read`. A verified email or a matching GitHub login backed by a source account ID must agree. Auth-service returns the linked GitHub handle only. The numeric ID comes from the source and stays unproven. The importer never searches by email. Verified duplicates merge into the oldest user. The ICLA PDF key uses the original user ID. Acknowledgements have no signed PDF. Imported identities remain unproven. Managers and requesters require an exact LF account.
-- A CCLA with an approval list wins over one without, then the later signing wins. The CCLA list controls active approvals. The oldest matching active entry supplies the source ID and dates. Removed entries stay historical. A contributor's own acknowledgement wins over an automatic one, then the oldest wins. Stable IDs break ties.
+- A CCLA with an approval list wins over one without, then the later signing wins. The CCLA lists control active approvals, including GitLab usernames and groups. The oldest matching active entry supplies the source ID and dates. Removed entries stay historical. A contributor's own acknowledgement wins over an automatic one, then the oldest wins. Stable IDs break ties.
 - If a CCLA had a nonempty manager list and no LF account was confirmed, the importer sets `cclas.first_manager_requires_support`. The first-manager route must return 409 and direct the caller to support. An empty list or a confirmed manager clears the flag on replay.
 - The importer checks Salesforce Account IDs with `lfx.member.b2b_org_lookup` at up to four requests per second. It keeps the legacy ID, company, CCLAs and signatures even when no organization matches. Each unlinked company gets a warning. A service error stops the run.
 - Project SFIDs resolve through `lfx.lookup_v1_mapping` and `lfx.projects-api.get_slug`. Missing mappings keep the legacy ID and produce a warning. A lookup failure stops the job. The GitLab OAuth field is excluded from scans. The raw DocuSign answer supplies the envelope ID and completed-status check and is discarded.

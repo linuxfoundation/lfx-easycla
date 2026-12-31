@@ -84,10 +84,11 @@ type Changes struct {
 
 // UserChecks counts signer decisions by source record, including cached results.
 type UserChecks struct {
-	Matched  int64 `json:"matched"`
-	Missing  int64 `json:"missing"`
-	Mismatch int64 `json:"mismatch"`
-	Reused   int64 `json:"reused"`
+	Matched    int64 `json:"matched"`
+	GitHubOnly int64 `json:"github_only"`
+	Missing    int64 `json:"missing"`
+	Mismatch   int64 `json:"mismatch"`
+	Reused     int64 `json:"reused"`
 }
 
 type Report struct {
@@ -148,7 +149,7 @@ func (im *Importer) Run(ctx context.Context) (reports []Report, err error) {
 			return nil, errors.New("another EasyCLA import is running")
 		}
 		var ready bool
-		if err := im.conn.QueryRow(ctx, `SELECT current_schema()='easycla' AND version>=4 AND NOT dirty
+		if err := im.conn.QueryRow(ctx, `SELECT current_schema()='easycla' AND version>=5 AND NOT dirty
               AND current_setting('track_counts')='on' FROM public.easycla_schema_migrations`).Scan(&ready); err != nil {
 			return nil, fmt.Errorf("check schema: %w", err)
 		}
@@ -398,7 +399,7 @@ func (s Source) fields() []string {
             user_docusign_raw_xml signature_envelope_id signature_document_major_version signature_document_minor_version
             signature_embargo_acked date_invalidated invalidated_by invalidation_reason invalidation_note note Note
             signing_entity_name signature_reference_name signatory_name user_docusign_name auto_create_ecla signature_acl
-            email_whitelist domain_whitelist github_whitelist github_org_whitelist gitlab_username_approval_list
+            email_whitelist domain_whitelist github_whitelist github_org_whitelist gitlab_username_approval_list gitlab_org_approval_list
             signature_return_url_type user_github_id user_github_username user_lf_username user_name user_email user_gitlab_username`)
 	}
 	if s.Name == "gitlab-orgs" {

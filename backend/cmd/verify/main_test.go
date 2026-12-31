@@ -50,6 +50,9 @@ func TestReport(t *testing.T) {
 }
 
 func TestVerificationDiagnostics(t *testing.T) {
+	if err := run(t.Context(), "dev", "", "private@example.org/no-such-file", false, io.Discard); err == nil || err.Error() != "cannot open envelope review" {
+		t.Errorf("envelope review location should stay private: %v", err)
+	}
 	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
 	t.Setenv("AWS_PROFILE", "")
@@ -62,7 +65,7 @@ func TestVerificationDiagnostics(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		err := run(t.Context(), "dev", "", false, io.Discard)
+		err := run(t.Context(), "dev", "", "", false, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private.example") {
 			t.Errorf("expected a safe reason naming %s", want)
 		}

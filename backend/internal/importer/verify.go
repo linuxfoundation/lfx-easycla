@@ -28,6 +28,7 @@ type Verification struct {
 	Finished          time.Time             `json:"import_finished"`
 	Passes            map[string]*PassCheck `json:"passes"`
 	Tables            map[string]int64      `json:"target_rows"`
+	GitHubOnly        int64                 `json:"github_only_matches"`
 	SignatureFields   int64                 `json:"signature_fields_compared"`
 	CoveragePairs     int64                 `json:"approved_user_group_pairs"`
 	UnlinkedCompanies int64                 `json:"unlinked_companies"`
@@ -36,6 +37,7 @@ type Verification struct {
 	GroupDocumentKeys int64                 `json:"group_document_keys"`
 	UnlinkedDocuments int64                 `json:"group_documents_without_key"`
 	InventoryChecked  bool                  `json:"document_inventory_checked"`
+	EnvelopeReview    *EnvelopeSummary      `json:"envelope_review,omitempty"`
 	Differences       map[string]int64      `json:"differences"`
 }
 
@@ -54,10 +56,18 @@ func (v *Verification) difference(name string, count int64) {
 }
 
 // Verify compares the source with a read-only snapshot of the latest full import.
-func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, documents map[string]bool) (*Verification, error) {
+func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, inputs *VerificationInputs) (*Verification, error) {
 	if stage != "dev" && stage != "prod" {
 		return nil, diagnostic.Message("invalid source stage")
 	}
+	if inputs == nil {
+		inputs = &VerificationInputs{}
+	}
+	review, err := readEnvelopeReview(inputs.EnvelopeReview, stage)
+	if err != nil {
+		return nil, err
+	}
+	documents := inputs.DocumentKeys
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -90,12 +100,15 @@ func Verify(ctx context.Context, conn *pgx.Conn, source reader, stage string, do
 	result.difference("provider identities marked proven during import", proven)
 	result.difference("non-positive provider account id", invalid)
 	result.difference("unexpected signing requests", result.Tables["signing_requests"])
+	if err := result.users(ctx, tx, source, reports["users"]); err != nil {
+		return nil, fmt.Errorf("check users: %w", err)
+	}
 	for _, spec := range keyChecks {
 		if err := result.keys(ctx, tx, source, spec, reports[spec.pass], documents); err != nil {
 			return nil, fmt.Errorf("check %s: %w", spec.pass, err)
 		}
 	}
-	if err := result.signatures(ctx, tx, source, reports, documents); err != nil {
+	if err := result.signatures(ctx, tx, source, reports, documents, review); err != nil {
 		return nil, fmt.Errorf("check signatures: %w", err)
 	}
 	return result, nil
@@ -205,7 +218,6 @@ type keyCheck struct{ pass, key, table, column string }
 var keyChecks = []keyCheck{
 	{"projects", "project_id", "cla_groups", "id"},
 	{"projects-cla-groups", "project_sfid", "cla_group_projects", "legacy_project_sfid"},
-	{"users", "user_id", "users", "id"},
 	{"companies", "company_id", "signing_entities", "id"},
 	{"approvals", "approval_id", "approval_list_entries", "id"},
 	{"cla-manager-requests", "request_id", "ccla_manager_requests", "id"},
@@ -222,13 +234,42 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 		return err
 	}
 	type targetKey struct {
-		generated, sanctioned bool
-		externalID            string
+		generated, sanctioned                  bool
+		externalID                             string
+		group                                  string
+		icla, ccla, requiresICLA               bool
+		foundation, enabled, deleted, enforced bool
+		parent                                 string
+		conflict                               bool
 	}
 	targets := map[string]targetKey{}
 	var args []any
 	sql := "SELECT " + pgx.Identifier{spec.column}.Sanitize() + "::text FROM " + pgx.Identifier{"easycla", spec.table}.Sanitize()
+	var groups map[string]bool
 	switch spec.pass {
+	case "projects":
+		args = append(args, v.Stage+"/projects", foundationConflict)
+		sql = `SELECT g.id::text, g.icla_enabled, g.ccla_enabled, g.ccla_requires_icla,
+ coalesce(g.legacy_foundation_sfid,''), g.foundation_project_uid IS NOT NULL,
+ EXISTS(SELECT 1 FROM easycla.import_quarantine q WHERE q.source_table=$1 AND q.source_id=g.id::text
+    AND q.warning AND q.reason='foundation unmapped' AND q.detail=g.legacy_foundation_sfid),
+ EXISTS(SELECT 1 FROM easycla.import_quarantine q WHERE q.source_table=$1 AND q.source_id=g.id::text
+    AND q.warning AND q.reason=$2)
+ FROM easycla.cla_groups g`
+	case "projects-cla-groups":
+		sql = "SELECT legacy_project_sfid,cla_group_id::text,is_foundation FROM easycla.cla_group_projects"
+	case "repositories":
+		groups = map[string]bool{}
+		groupRows, err := tx.Query(ctx, "SELECT id::text FROM easycla.cla_groups")
+		if err != nil {
+			return err
+		}
+		var id string
+		if _, err := pgx.ForEachRow(groupRows, []any{&id}, func() error { groups[id] = true; return nil }); err != nil {
+			return err
+		}
+		sql = `SELECT id::text,coalesce(cla_group_id::text,''),enabled,is_remote_deleted,was_cla_enforced
+               FROM easycla.repositories`
 	case "approvals":
 		sql = "SELECT id::text,ccla_id::text,criteria,value,active FROM easycla.approval_list_entries"
 	case "companies":
@@ -246,6 +287,23 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 		var key string
 		var target targetKey
 		switch spec.pass {
+		case "projects":
+			var resolved, unmapped bool
+			if err := rows.Scan(&key, &target.icla, &target.ccla, &target.requiresICLA,
+				&target.parent, &resolved, &unmapped, &target.conflict); err != nil {
+				return err
+			}
+			if resolved != (target.parent != "" && !unmapped) {
+				v.difference("projects: foundation mapping", 1)
+			}
+		case "projects-cla-groups":
+			if err := rows.Scan(&key, &target.group, &target.foundation); err != nil {
+				return err
+			}
+		case "repositories":
+			if err := rows.Scan(&key, &target.group, &target.enabled, &target.deleted, &target.enforced); err != nil {
+				return err
+			}
 		case "approvals":
 			var id, criteria, value string
 			var active bool
@@ -282,15 +340,23 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 	}
 	fields := []string{spec.key}
 	var docs map[string]storedDocument
+	var links map[string]string
 	switch spec.pass {
 	case "projects":
-		fields = append(fields, "project_individual_documents", "project_corporate_documents")
+		links, err = linkedFoundations(ctx, source)
+		if err != nil {
+			return err
+		}
+		fields = append(fields, "foundation_sfid", "project_external_id", "project_individual_documents", "project_corporate_documents",
+			"project_icla_enabled", "project_ccla_enabled", "project_ccla_requires_icla_signature")
 		docs, err = v.loadDocuments(ctx, tx)
 		if err != nil {
 			return err
 		}
 	case "projects-cla-groups":
-		fields = append(fields, "cla_group_id")
+		fields = append(fields, "cla_group_id", "foundation_sfid")
+	case "repositories":
+		fields = append(fields, "repository_project_id", "enabled", "is_remote_deleted", "was_cla_enforced")
 	case "companies":
 		fields = append(fields, "company_external_id", "is_sanctioned")
 	}
@@ -316,14 +382,45 @@ func (v *Verification) keys(ctx context.Context, tx pgx.Tx, source reader, spec 
 				v.difference(spec.pass+": expected exactly one target or exclusion", 1)
 			case found:
 				p.Matched++
-				if spec.pass == "projects" {
+				switch spec.pass {
+				case "projects":
 					v.projectDocuments(it, id, docs, inventory)
-				}
-				if spec.pass == "companies" && target.sanctioned != boolean(it, "is_sanctioned", false) {
-					v.difference("companies: sanctions flag", 1)
-				}
-				if spec.pass == "companies" && target.externalID != str(it, "company_external_id") {
-					v.difference("companies: changed external id", 1)
+					parent, conflict := groupFoundation(it, links)
+					if target.parent != parent || target.conflict != conflict {
+						v.difference("projects: foundation", 1)
+					}
+					if target.icla != boolean(it, "project_icla_enabled", true) ||
+						target.ccla != boolean(it, "project_ccla_enabled", true) ||
+						target.requiresICLA != boolean(it, "project_ccla_requires_icla_signature", false) {
+						v.difference("projects: CLA switches", 1)
+					}
+				case "projects-cla-groups":
+					if target.group != uuidStr(it, "cla_group_id") {
+						v.difference("projects-cla-groups: CLA Group", 1)
+					}
+					if target.foundation != (str(it, "foundation_sfid") == id) {
+						v.difference("projects-cla-groups: foundation", 1)
+					}
+				case "repositories":
+					group := uuidStr(it, "repository_project_id")
+					if !groups[group] {
+						group = ""
+					}
+					if target.group != group {
+						v.difference("repositories: CLA Group", 1)
+					}
+					if target.enabled != boolean(it, "enabled", true) ||
+						target.deleted != boolean(it, "is_remote_deleted", false) ||
+						target.enforced != boolean(it, "was_cla_enforced", false) {
+						v.difference("repositories: enforcement", 1)
+					}
+				case "companies":
+					if target.sanctioned != boolean(it, "is_sanctioned", false) {
+						v.difference("companies: sanctions flag", 1)
+					}
+					if target.externalID != str(it, "company_external_id") {
+						v.difference("companies: changed external id", 1)
+					}
 				}
 			default:
 				p.Excluded++

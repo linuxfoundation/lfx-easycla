@@ -25,6 +25,7 @@ import (
 func main() {
 	stage := flag.String("stage", os.Getenv("EASYCLA_STAGE"), "source stage: dev or prod")
 	inventory := flag.String("document-keys", "", "file with one transferred PDF object key per line")
+	review := flag.String("envelope-review", "", "private JSON file of agreements with unresolved DocuSign envelopes")
 	unchanged := flag.Bool("require-unchanged", false, "require an incremental replay with no service row changes")
 	flag.Parse()
 	if flag.NArg() != 0 || (*stage != "dev" && *stage != "prod") {
@@ -32,7 +33,7 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	err := run(ctx, *stage, *inventory, *unchanged, os.Stdout)
+	err := run(ctx, *stage, *inventory, *review, *unchanged, os.Stdout)
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -40,18 +41,26 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, stage, path string, unchanged bool, out io.Writer) error {
-	var keys map[string]bool
+func run(ctx context.Context, stage, path, review string, unchanged bool, out io.Writer) error {
+	var inputs importer.VerificationInputs
 	if path != "" {
 		f, err := os.Open(path)
 		if err != nil {
 			return fmt.Errorf("cannot open document inventory")
 		}
-		keys, err = readKeys(f)
+		inputs.DocumentKeys, err = readKeys(f)
 		_ = f.Close()
 		if err != nil {
 			return fmt.Errorf("cannot read document inventory")
 		}
+	}
+	if review != "" {
+		f, err := os.Open(review)
+		if err != nil {
+			return fmt.Errorf("cannot open envelope review")
+		}
+		defer func() { _ = f.Close() }()
+		inputs.EnvelopeReview = f
 	}
 	source, err := dynamo.New(ctx, stage)
 	if err != nil {
@@ -66,7 +75,7 @@ func run(ctx context.Context, stage, path string, unchanged bool, out io.Writer)
 		return fmt.Errorf("cannot connect to Postgres")
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	report, err := importer.Verify(ctx, conn, source, stage, keys)
+	report, err := importer.Verify(ctx, conn, source, stage, &inputs)
 	if err != nil {
 		return fmt.Errorf("verification incomplete: %w", diagnostic.Safe(err, "check source access and database connection"))
 	}
