@@ -11,7 +11,8 @@ The routes of the new service, and the routes of today's API that each one repla
 ## How to read it
 
 - **Paths of objects** are not under a service prefix. Each of the three object types has its own root path on the LFX API gateway, named after the type as on the other LFX services: `/cla_groups`, `/cclas` and `/cla_signatures`.
-- **Paths under `/cla`** are only for routes that act on none of the three: webhooks, the Gerrit login check, the template catalogue, the caller's own routes and the routes of a foundation.
+- **Paths under `/cla`** are only for routes that act on no object: webhooks, the Gerrit login check, the template catalogue and the caller's own routes.
+- **Routes of a foundation** are guarded by a relation on its `project`, so they are under the project's path, `/projects/{project_uid}/`, with names that start with `cla_`. The EasyCLA service serves them: its route at the gateway matches exactly these paths, and every other path under `/projects/` stays with the project service.
 - **Nothing a browser opens is a route of the service.** Links, the page after the GitHub App is installed and every GitHub or GitLab login redirect end in Self Serve.
 - **Ids.** A CLA Group, a CCLA and a signature keep the ids they have today. A project is named by its v2 project uid and a company by its `b2b_org` uid. No route takes a Salesforce project id.
 - **One route per action**, on the object it acts on.
@@ -80,9 +81,9 @@ The check is on `project:{project_uid}`, the foundation. These routes reach ever
 
 | Route | Replaces | Check | The service must also |
 |---|---|---|---|
-| `GET /cla/projects/{project_uid}/activity` | `GET /v4/events/foundation/{foundationSFID}` | `auditor_guard` | The activity of every CLA Group of the foundation, in one paged list |
-| `POST /cla/projects/{project_uid}/github_organizations`; `GET`, `PUT`, `DELETE .../{organization}` | `POST`, `PUT .../config`, `DELETE /v4/project/{projectSFID}/github/organizations...` | `writer_guard`. See open point 7 | Connect an organization, change its settings (automatic enabling, branch protection) or remove it |
-| `POST /cla/projects/{project_uid}/gitlab_groups`; `GET`, `PUT`, `DELETE .../{group_id}` | `POST /v4/project/{projectSFID}/gitlab/organizations`, `PUT .../gitlab/group/{gitLabGroupID}/config`, `DELETE .../gitlab/organization`, `GET /v4/gitlab/oauth/callback` | `writer_guard`. See open point 7 | As for GitHub. The `POST` takes the one-time code of the GitLab login that Self Serve received, and the service exchanges it itself |
+| `GET /projects/{project_uid}/cla_activity` | `GET /v4/events/foundation/{foundationSFID}` | `auditor_guard` | The activity of every CLA Group of the foundation, in one paged list |
+| `POST /projects/{project_uid}/cla_github_organizations`; `GET`, `PUT`, `DELETE .../{organization}` | `POST`, `PUT .../config`, `DELETE /v4/project/{projectSFID}/github/organizations...` | `writer_guard`. See open point 7 | Connect an organization, change its settings (automatic enabling, branch protection) or remove it |
+| `POST /projects/{project_uid}/cla_gitlab_groups`; `GET`, `PUT`, `DELETE .../{group_id}` | `POST /v4/project/{projectSFID}/gitlab/organizations`, `PUT .../gitlab/group/{gitLabGroupID}/config`, `DELETE .../gitlab/organization`, `GET /v4/gitlab/oauth/callback` | `writer_guard`. See open point 7 | As for GitHub. The `POST` takes the one-time code of the GitLab login that Self Serve received, and the service exchanges it itself |
 
 ## CCLA routes
 
@@ -153,7 +154,7 @@ The service publishes these records to the search index. It offers no list route
 
 | # | Point | Proposal |
 |---|---|---|
-| 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The three webhooks are public, not guarded by a team. The foundation routes are guarded by a `project`, which is not a type of this service, so they are under `/cla` too. Keep them there; the architects decide |
+| 1 | Routes under `/cla` | The platform's rule is that an object's path carries no service prefix, and that a service path is for functions that act on no object and are guarded by a team. The three webhooks are public, not guarded by a team. Keep them there; the architects decide. The foundation routes are guarded by a `project`, so after the architecture review of 2026-12-30 they are under the project's path and not under `/cla`. The member service served routes under `/projects/{project_uid}/` in the same way from March to May 2026 (linuxfoundation/lfx-v2-member-service#16). No service does today, so the gateway match is tested on DEV before anything is built on it |
 | 2 | Today's Console shows a company's CLA Managers by name to a contributor who picks that company | Do not show them. `POST /cclas/{uid}/approval_requests` e-mails them. Product owner |
 | 3 | Exports | LF staff only until the product owner decides for CLA Maintainers |
 | 4 | Activity as a route on the object, or from the query service | A route on the object, as for other lists that live inside one object. The activity of a whole foundation is one more route, on the foundation's `project`. The search index keeps no history, so activity cannot come from the query service today |
